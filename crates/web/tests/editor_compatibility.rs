@@ -80,3 +80,27 @@ async fn editor_bootstrap_matches_advertised_library() {
         }
     }
 }
+
+#[tokio::test]
+async fn api_info_identifies_the_registered_palette() {
+    use edgelink_core::runtime::registry::RegistryBuilder;
+
+    let builtins = RegistryBuilder::default().build().unwrap();
+    let mut ids = Vec::new();
+    for types in [vec!["debug", "inject"], vec!["inject", "debug"], vec!["inject"]] {
+        let mut builder = RegistryBuilder::new();
+        for ty in &types {
+            builder = builder.register(builtins.get(ty).unwrap());
+        }
+        let router = server("basic").with_registry(builder.build().unwrap()).await.router();
+        let response = router.oneshot(Request::get("/api/info").body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let info: Value = serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
+        assert_eq!(info["apiVersion"], json!({"major": 1, "minor": 0}));
+        assert_eq!(info["nodeRedVersion"], env!("NODE_RED_VERSION"));
+        assert_eq!(info["capabilities"]["debug"], types.contains(&"debug"));
+        ids.push(info["registryId"].as_str().unwrap().to_owned());
+    }
+    assert_eq!(ids[0], ids[1]);
+    assert_ne!(ids[1], ids[2]);
+}

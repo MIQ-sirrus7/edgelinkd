@@ -173,6 +173,12 @@ port = 1888
 
 The `5.0.9` upgrade branch bundles the Node-RED 5.0.9 editor. Building it requires
 Node.js 22.9 or later. The admin API does not grant cross-origin access by default.
+Remote editors can check `GET /api/info` before connecting. An incompatible API change
+increments `apiVersion.major`; additions increment `minor`. Match the Node-RED version
+and `registryId` when selecting a palette. For customized browser assets, set
+`EDGELINK_EDITOR_ASSET_ID` to the bundle digest when building the server. A null
+`editorAssetId` means the exact browser bundle is unknown.
+
 The editor supports Monaco (default), Ace, and the basic editor through
 `web.editorTheme.codeEditor.lib`; an unknown editor name falls back to `basic`.
 Theme schemes are declared through `web.editorTheme.schemes` (`light` and `dark`).
