@@ -80,6 +80,7 @@ pub(crate) struct FunctionNode {
     link_event_id: AtomicU64,
     output_count: usize,
     user_script: Vec<u8>,
+    heap_limit: usize,
 
     /// The configured script timeout in milliseconds, when the flow set one.
     script_timeout_ms: Option<u64>,
@@ -174,6 +175,9 @@ impl FlowNodeBehavior for FunctionNode {
         js_rt.idle().await;
 
         let js_ctx = js::AsyncContext::full(&js_rt).await.unwrap();
+        if self.heap_limit > 0 {
+            js_rt.set_memory_limit(self.heap_limit).await;
+        }
         let cloned_this = self.clone();
         async_with!(js_ctx => |ctx| {
             if let Err(e) = cloned_this.prepare_js_ctx(&ctx) {
@@ -246,7 +250,7 @@ impl FlowNodeBehavior for FunctionNode {
 
 impl FunctionNode {
     fn build(
-        _flow: &Flow,
+        flow: &Flow,
         base_node: BaseFlowNodeState,
         config: &RedFlowNodeConfig,
         _options: Option<&config::Config>,
@@ -289,6 +293,7 @@ impl FunctionNode {
 
         let node = FunctionNode {
             base: base_node,
+            heap_limit: flow.settings().function_heap_limit,
             link_events: Default::default(),
             link_event_id: AtomicU64::new(1),
             output_count: function_config.output_count.max(1),

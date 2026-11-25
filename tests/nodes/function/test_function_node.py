@@ -53,6 +53,17 @@ def _assert_function_log(entry, level, msg):
 class TestFunctionNode:
 
     @pytest.mark.asyncio
+    async def test_heap_limit_recovers_on_next_message(self):
+        flows = _function_flow({"type": "function", "func": "msg.size = new Uint8Array(msg.payload).length; return msg;"})
+        flows.append({"id": "3", "z": "100", "type": "catch", "scope": ["1"], "wires": [["2"]]})
+        config = dict(TEST_EDGELINLKD_CONFIG)
+        config["runtime"] = dict(config["runtime"], flow={"function_heap_limit": 1024 * 1024})
+        msgs = await run_flow_with_msgs_ntimes(flows, [{"payload": 2 * 1024 * 1024}, {"payload": 16}], 2, config=config)
+        failed, recovered = sorted(msgs, key=lambda msg: msg["payload"], reverse=True)
+        assert failed["error"]["source"]["type"] == "function"
+        assert recovered["size"] == 16
+
+    @pytest.mark.asyncio
     @pytest.mark.it('should send returned message using send()')
     async def test_it_should_send_returned_message_using_send_0(self):
         flows = [

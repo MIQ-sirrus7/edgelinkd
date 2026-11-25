@@ -11,3 +11,5 @@ memory = { provider = "memory" }
 
 [runtime.flow]
 node_msg_queue_capacity = 16
+# QuickJS heap bytes per Function node (0 keeps the runtime default).
+function_heap_limit = 0
