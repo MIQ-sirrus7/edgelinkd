@@ -68,6 +68,7 @@ fn useparts() -> RedBool {
 
 #[derive(Debug)]
 struct JoinGroup {
+    buffered_bytes: usize,
     messages: Vec<MsgHandle>,
     header: Msg,
     kind: String,
@@ -84,6 +85,34 @@ struct JoinGroup {
 struct JoinState {
     groups: HashMap<String, JoinGroup>,
     pending_count: usize,
+    buffered_bytes: usize,
+}
+
+impl JoinState {
+    fn remove(&mut self, id: &str) -> Option<JoinGroup> {
+        let group = self.groups.remove(id)?;
+        self.buffered_bytes -= group.buffered_bytes;
+        Some(group)
+    }
+
+    fn reject(&mut self, id: &str, handle: MsgHandle, reason: &str) -> JoinWork {
+        let completed = self.remove(id).map(|group| group.messages).unwrap_or_default();
+        self.pending_count -= completed.len();
+        JoinWork { output: None, completed, failed: Some((handle, reason.into())) }
+    }
+}
+
+struct ByteBudget(usize);
+
+impl std::io::Write for ByteBudget {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0 = self.0.checked_sub(bytes.len()).ok_or(std::io::ErrorKind::WriteZero)?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 #[derive(Default)]
 struct JoinWork {
@@ -100,6 +129,8 @@ struct JoinNode {
     count: usize,
     joiner: Variant,
     max_pending: usize,
+    max_groups: usize,
+    max_bytes: usize,
     #[cfg(feature = "jsonata")]
     reduce: Option<crate::runtime::jsonata::JsonataExpression>,
     #[cfg(feature = "jsonata")]
@@ -220,11 +251,34 @@ impl JoinNode {
             timer,
             joiner,
             max_pending: flow.settings().node_message_buffer_max_length,
+            max_groups: flow.settings().join_max_groups,
+            max_bytes: flow.settings().join_max_buffer_bytes,
             #[cfg(feature = "jsonata")]
             reduce,
             #[cfg(feature = "jsonata")]
             fixup,
         }))
+    }
+
+    fn input_charge(
+        &self,
+        state: &JoinState,
+        id: &str,
+        msg: &Msg,
+        slots: usize,
+    ) -> std::result::Result<usize, &'static str> {
+        if self.max_groups > 0 && state.groups.len() >= self.max_groups && !state.groups.contains_key(id) {
+            return Err("Too many groups in join node");
+        }
+        if self.max_bytes == 0 {
+            return Ok(0);
+        }
+        let reason = "Join buffer byte limit exceeded";
+        let remaining = self.max_bytes - state.buffered_bytes;
+        let slot_bytes = slots.checked_mul(size_of::<Option<Variant>>()).ok_or(reason)?;
+        let mut budget = ByteBudget(remaining.checked_sub(slot_bytes).ok_or(reason)?);
+        serde_json::to_writer(&mut budget, msg).map_err(|_| reason)?;
+        Ok(remaining - budget.0)
     }
 
     fn render_group(&self, group: &JoinGroup) -> crate::Result<Msg> {
@@ -296,7 +350,7 @@ impl JoinNode {
     }
 
     fn complete_group(&self, state: &mut JoinState, id: &str, force_remove: bool) -> JoinWork {
-        let mut group = state.groups.remove(id).expect("existing join group");
+        let mut group = state.remove(id).expect("existing join group");
         let output = self.render_group(&group);
         group.deadline = None;
         let mut completed = std::mem::take(&mut group.messages);
@@ -307,6 +361,7 @@ impl JoinNode {
             && !force_remove
             && group.header.get("complete").is_none();
         if retain {
+            state.buffered_bytes += group.buffered_bytes;
             state.groups.insert(id.to_owned(), group);
         }
         match output {
@@ -368,7 +423,12 @@ impl JoinNode {
             return Ok(JoinWork { output: Some(msg.clone()), completed: vec![handle], failed: None });
         };
         let id = parts.get("id").map(js_string).unwrap_or_else(|| "undefined".into());
+        let charge = match self.input_charge(state, &id, msg, 0) {
+            Ok(charge) => charge,
+            Err(reason) => return Ok(state.reject(&id, handle, reason)),
+        };
         let group = state.groups.entry(id.clone()).or_insert_with(|| JoinGroup {
+            buffered_bytes: 0,
             messages: vec![],
             header: msg.clone(),
             kind: "reduce".into(),
@@ -384,10 +444,12 @@ impl JoinNode {
         if group.count == 0 {
             group.count = parts.get("count").and_then(Variant::as_u64).unwrap_or(0) as usize;
         }
+        group.buffered_bytes += charge;
+        state.buffered_bytes += charge;
         group.messages.push(handle.clone());
         state.pending_count += 1;
         if group.count > 0 && group.messages.len() == group.count {
-            let mut group = state.groups.remove(&id).unwrap();
+            let mut group = state.remove(&id).unwrap();
             state.pending_count -= group.messages.len();
             #[cfg(feature = "jsonata")]
             let result = self.reduce_group(&group).await;
@@ -413,6 +475,7 @@ impl JoinNode {
                 completed.extend(group.messages);
             }
             state.pending_count = 0;
+            state.buffered_bytes = 0;
             return Ok(JoinWork {
                 output: None,
                 completed,
@@ -454,6 +517,7 @@ impl JoinNode {
                     completed.extend(group.messages);
                 }
                 state.pending_count = 0;
+                state.buffered_bytes = 0;
                 completed
             } else {
                 self.publish_node_log("WARN", "Message missing msg.parts property - cannot join in 'auto' mode".into());
@@ -468,7 +532,7 @@ impl JoinNode {
             group.deadline = Some(Instant::now() + self.timer);
         }
         if msg.get("reset").is_some() {
-            let mut completed = state.groups.remove(&id).map(|g| g.messages).unwrap_or_default();
+            let mut completed = state.remove(&id).map(|g| g.messages).unwrap_or_default();
             state.pending_count -= completed.len();
             completed.push(handle);
             return Ok(JoinWork { completed, ..JoinWork::default() });
@@ -515,7 +579,30 @@ impl JoinNode {
         {
             bytes(value)?;
         }
+        let index = if auto && !matches!(kind, "object" | "merged") {
+            parts
+                .and_then(|p| p.get("index"))
+                .and_then(Variant::as_u64)
+                .map(usize::try_from)
+                .transpose()
+                .map_err(|_| EdgelinkError::invalid_operation("Join index is too large"))?
+        } else {
+            None
+        };
+        let slots = if self.max_bytes == 0 || matches!(kind, "object" | "merged") {
+            0
+        } else if let Some(index) = index {
+            let current = state.groups.get(&id).map_or(0, |g| g.slots.len());
+            index.saturating_add(1).saturating_sub(current)
+        } else {
+            usize::from(value.is_some())
+        };
+        let charge = match self.input_charge(state, &id, &msg, slots) {
+            Ok(charge) => charge,
+            Err(reason) => return Ok(state.reject(&id, handle, reason)),
+        };
         let group = state.groups.entry(id.clone()).or_insert_with(|| JoinGroup {
+            buffered_bytes: 0,
             messages: vec![],
             header: msg.clone(),
             kind: kind.to_owned(),
@@ -550,11 +637,6 @@ impl JoinNode {
                 }
             }
             _ => {
-                let index = if auto {
-                    parts.and_then(|p| p.get("index")).and_then(Variant::as_u64).map(|v| v as usize)
-                } else {
-                    None
-                };
                 if let Some(index) = index {
                     if index >= group.slots.len() {
                         let length = index
@@ -577,6 +659,8 @@ impl JoinNode {
                 }
             }
         }
+        group.buffered_bytes += charge;
+        state.buffered_bytes += charge;
         group.messages.push(handle);
         state.pending_count += 1;
         group.header.as_variant_object_mut().extend(msg.as_variant_object().clone());

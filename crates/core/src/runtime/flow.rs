@@ -38,6 +38,11 @@ pub struct FlowSettings {
     #[serde(default)]
     pub node_message_buffer_max_length: usize,
 
+    #[serde(default)]
+    pub join_max_groups: usize,
+    #[serde(default)]
+    pub join_max_buffer_bytes: usize,
+
     /// How many messages the TCP nodes may queue while a connection is busy. This is Node-RED's
     /// `tcpMsgQueueSize` settings.js property; when the queue is full the oldest message is
     /// dropped, as upstream's `enqueue` does.
@@ -81,6 +86,8 @@ impl Default for FlowSettings {
         Self {
             node_msg_queue_capacity: default_node_msg_queue_capacity(),
             node_message_buffer_max_length: 0,
+            join_max_groups: 0,
+            join_max_buffer_bytes: 0,
             tcp_msg_queue_size: default_tcp_msg_queue_size(),
         }
     }

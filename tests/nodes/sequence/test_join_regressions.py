@@ -132,6 +132,29 @@ async def test_join_reduce_overflow_releases_all_groups():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["auto", "reduce"])
+async def test_join_group_limit_preserves_existing_sequence(mode):
+    config = copy.deepcopy(TEST_EDGELINLKD_CONFIG)
+    config["runtime"]["flow"] = {"join_max_groups": 1}
+    flows = _flow(mode=mode, reduceExp="$A+payload", reduceInit="0", reduceInitType="num")
+    inputs = [_part(1, "A", 0), _part(2, "B", 0), _part(3, "A", 1), _part(4, "B", 0, count=1)]
+    out = await edgelink.run_flows_for_once(0.08, flows, [("1", msg, 0) for msg in inputs], config)
+    assert [m["error"]["message"] for m in out if "error" in m] == ["Too many groups in join node"]
+    assert sorted(m["payload"] for m in out if "error" not in m) == ([1, 3, 4] if mode == "auto" else [1, 4, 4])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("part", [_part("x" * 2048, "A", 1), _part(2, "A", 64)])
+async def test_join_byte_limit_releases_group_for_reuse(part):
+    config = copy.deepcopy(TEST_EDGELINLKD_CONFIG)
+    config["runtime"]["flow"] = {"join_max_buffer_bytes": 1024}
+    inputs = [_part(1, "A", 0), part, _part(3, "A", 0), _part(4, "A", 1)]
+    out = await edgelink.run_flows_for_once(0.08, _flow(mode="auto"), [("1", msg, 0) for msg in inputs], config)
+    assert [m["error"]["message"] for m in out if "error" in m] == ["Join buffer byte limit exceeded"]
+    assert sorted(m["payload"] for m in out if "error" not in m) == [1, 3, 4]
+
+
+@pytest.mark.asyncio
 async def test_join_buffer_completion_error_releases_pending_messages():
     inputs = [_part([65], "A", 1, kind="buffer"), _part([66], "A", 2, kind="buffer")]
     # Enough received parts, but an absent index 0 makes the buffer invalid.

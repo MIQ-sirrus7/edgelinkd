@@ -11,3 +11,8 @@ memory = { provider = "memory" }
 
 [runtime.flow]
 node_msg_queue_capacity = 16
+# Per Join node. Zero leaves the limit disabled.
+# join_max_groups = 64
+# Compact JSON bytes of accepted inputs plus indexed slot storage in open groups.
+# An accumulating group keeps its charge until reset or discarded.
+# join_max_buffer_bytes = 262144
