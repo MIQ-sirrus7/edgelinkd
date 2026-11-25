@@ -406,20 +406,17 @@ impl JoinNode {
                 }
             });
         }
-        if self.max_pending > 0 && state.pending_count > self.max_pending {
-            state.groups.get_mut(&id).unwrap().messages.pop();
-            let mut completed = Vec::new();
-            for (_, group) in state.groups.drain() {
-                completed.extend(group.messages);
-            }
-            state.pending_count = 0;
-            return Ok(JoinWork {
-                output: None,
-                completed,
-                failed: Some((handle, "Too many pending messages in join node".into())),
-            });
+        Ok(self.check_pending(state, &id))
+    }
+
+    fn check_pending(&self, state: &mut JoinState, id: &str) -> JoinWork {
+        if self.max_pending == 0 || state.pending_count <= self.max_pending {
+            return JoinWork::default();
         }
-        Ok(JoinWork::default())
+        let failed = state.groups.get_mut(id).unwrap().messages.pop().unwrap();
+        let completed = state.groups.drain().flat_map(|(_, group)| group.messages).collect();
+        state.pending_count = 0;
+        JoinWork { output: None, completed, failed: Some((failed, "Too many pending messages in join node".into())) }
     }
 
     async fn process(&self, handle: MsgHandle, state: &mut JoinState) -> crate::Result<JoinWork> {
@@ -587,7 +584,7 @@ impl JoinNode {
         if (group.count > 0 && group.current_count >= group.count) || msg.get("complete").is_some() {
             return Ok(self.complete_group(state, &id, false));
         }
-        Ok(JoinWork::default())
+        Ok(if auto { self.check_pending(state, &id) } else { JoinWork::default() })
     }
 
     async fn deliver(&self, work: JoinWork, cancel: CancellationToken) {

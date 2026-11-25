@@ -120,15 +120,16 @@ async def test_join_reduce_failure_completes_remaining_messages_once():
 
 
 @pytest.mark.asyncio
-async def test_join_reduce_overflow_releases_all_groups():
+@pytest.mark.parametrize("mode", ["reduce", "auto"])
+async def test_join_overflow_releases_all_groups(mode):
     config = copy.deepcopy(TEST_EDGELINLKD_CONFIG)
     config["runtime"]["flow"] = {"node_message_buffer_max_length": 2}
-    flows = _flow(mode="reduce", reduceExp="$A+payload", reduceInit="0", reduceInitType="num")
-    out = await edgelink.run_flows_for_once(0.05, flows,
-        [("1", _part(value, gid, 0), 0) for value, gid in [(1, "A"), (2, "B"), (3, "C")]], config)
-    assert len(out) == 3
+    flows = _flow(mode=mode, reduceExp="payload", reduceInit="0", reduceInitType="num")
+    inputs = [_part(1, "A", 0), _part(2, "B", 0), _part(3, "C", 0), _part(4, "A", 0), _part(5, "A", 1)]
+    out = await edgelink.run_flows_for_once(0.05, flows, [("1", msg, 0) for msg in inputs], config)
+    assert len(out) == 5
     assert [msg["payload"] for msg in out if "error" in msg] == [3]
-    assert sorted(msg["payload"] for msg in out if "error" not in msg) == [1, 2]
+    assert sorted(msg["payload"] for msg in out if "error" not in msg) == [1, 2, 4, 5]
 
 
 @pytest.mark.asyncio
