@@ -119,6 +119,16 @@ impl FunctionNode {
         }
     }
 
+    fn js_error_text<'js>(ctx: &js::Ctx<'js>, err: js::CaughtError<'js>) -> String {
+        match err {
+            js::CaughtError::Error(js::Error::Allocation) => "JavaScript heap allocation failed".to_owned(),
+            js::CaughtError::Error(err) => err.to_string(),
+            js::CaughtError::Exception(err) => err.to_string(),
+            js::CaughtError::Value(value) if value.is_null() => "null".to_owned(),
+            js::CaughtError::Value(value) => Self::js_value_text(&value, ctx),
+        }
+    }
+
     /// Start the script timeout for the JS that is about to run.
     fn arm_script_timeout(&self) {
         let deadline = self.script_timeout_ms.map(|ms| now_ms() + ms).unwrap_or(u64::MAX);
@@ -307,8 +317,15 @@ impl FunctionNode {
     async fn filter_msg<'js>(self: &Arc<Self>, ctx: js::Ctx<'js>, msg: Msg) -> crate::Result<OutputMsgs> {
         let origin_msg_id = msg.id();
 
-        let user_func: js::Function = ctx.globals().get("__el_user_func")?;
-        let js_msg = msg.into_js(&ctx)?;
+        let report = |err, timed_out| {
+            let err = js::CaughtError::from_error(&ctx, err);
+            let text = if timed_out { self.script_timeout_message() } else { Self::js_error_text(&ctx, err) };
+            log::error!("[function:{}] {text}", self.name());
+            self.publish_node_log("ERROR", text.clone());
+            EdgelinkError::InvalidOperation(text)
+        };
+        let user_func: js::Function = ctx.globals().get("__el_user_func").map_err(|e| report(e, false))?;
+        let js_msg = msg.into_js(&ctx).map_err(|e| report(e, false))?;
         let args = (js_msg,);
         self.arm_script_timeout();
         // `call` runs the function body up to its first `await`, so a synchronous `while(1){}` is
@@ -320,27 +337,8 @@ impl FunctionNode {
         };
         let timed_out = self.script_timed_out();
         self.disarm_script_timeout();
-        let js_result = match outcome.catch(&ctx) {
-            Ok(js_result) => js_result,
-            Err(e) => {
-                // Node-RED reports a script error through `node.error`: a script that ran too long
-                // gets its own message, anything else logs the thrown value (a string as-is,
-                // anything else through JSON), and the flow's `catch` node sees the failure.
-                let text = if timed_out {
-                    self.script_timeout_message()
-                } else {
-                    match e {
-                        js::CaughtError::Value(value) => Self::js_value_text(&value, &ctx),
-                        js::CaughtError::Exception(exception) => exception.to_string(),
-                        js::CaughtError::Error(err) => err.to_string(),
-                    }
-                };
-                log::error!("[function:{}] {text}", self.name());
-                self.publish_node_log("ERROR", text.clone());
-                return Err(EdgelinkError::InvalidOperation(text).into());
-            }
-        };
-        let msgs = self.convert_return_value(&ctx, js_result, origin_msg_id)?;
+        let js_result = outcome.map_err(|e| report(e, timed_out))?;
+        let msgs = self.convert_return_value(&ctx, js_result, origin_msg_id).map_err(|e| report(e, false))?;
         Ok(msgs)
     }
 
@@ -355,47 +353,36 @@ impl FunctionNode {
             // Returns an array of Msgs
             js::Type::Array => {
                 for (port, ele) in js_result.as_array().unwrap().iter::<js::Value>().enumerate() {
-                    match ele {
-                        Ok(ele) => {
-                            if let Some(subarr) = ele.as_array() {
-                                for subele in subarr.iter() {
-                                    let obj: js::Value = subele.unwrap();
-                                    if obj.is_null() || obj.is_undefined() {
-                                        continue;
-                                    }
-                                    if !obj.is_object()
-                                        || obj.is_array()
-                                        || obj
-                                            .as_object()
-                                            .is_some_and(|o| o.is_array_buffer() || o.is_typed_array::<u8>())
-                                    {
-                                        self.publish_node_log(
-                                            "ERROR",
-                                            "function.error.non-message-returned".to_owned(),
-                                        );
-                                        continue;
-                                    }
-                                    let mut msg = Msg::from_js(ctx, obj)?;
-                                    if let Some(org_id) = origin_msg_id {
-                                        msg.set_id(org_id);
-                                    }
-                                    items.push((port, msg));
-                                }
-                            } else if ele.is_object() && !ele.is_null() {
-                                let mut msg = Msg::from_js(ctx, ele)?;
-                                if let Some(org_id) = origin_msg_id {
-                                    msg.set_id(org_id);
-                                }
-                                items.push((port, msg));
-                            } else if ele.is_null() {
+                    let ele = ele?;
+                    if let Some(subarr) = ele.as_array() {
+                        for subele in subarr.iter() {
+                            let obj: js::Value = subele?;
+                            if obj.is_null() || obj.is_undefined() {
                                 continue;
-                            } else {
-                                log::warn!("Bad msg array item: \n{ele:#?}");
                             }
+                            if !obj.is_object()
+                                || obj.is_array()
+                                || obj.as_object().is_some_and(|o| o.is_array_buffer() || o.is_typed_array::<u8>())
+                            {
+                                self.publish_node_log("ERROR", "function.error.non-message-returned".to_owned());
+                                continue;
+                            }
+                            let mut msg = Msg::from_js(ctx, obj)?;
+                            if let Some(org_id) = origin_msg_id {
+                                msg.set_id(org_id);
+                            }
+                            items.push((port, msg));
                         }
-                        Err(ref e) => {
-                            log::warn!("Bad msg array item: \n{e:#?}");
+                    } else if ele.is_object() && !ele.is_null() {
+                        let mut msg = Msg::from_js(ctx, ele)?;
+                        if let Some(org_id) = origin_msg_id {
+                            msg.set_id(org_id);
                         }
+                        items.push((port, msg));
+                    } else if ele.is_null() {
+                        continue;
+                    } else {
+                        log::warn!("Bad msg array item: \n{ele:#?}");
                     }
                 }
             }
@@ -523,6 +510,20 @@ impl FunctionNode {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn reports_heap_exhaustion_and_preserves_thrown_null() {
+        let rt = js::Runtime::new().unwrap();
+        let ctx = js::Context::full(&rt).unwrap();
+        rt.set_memory_limit(1024 * 1024);
+        ctx.with(|ctx| {
+            let err = ctx.eval::<js::Value, _>("new ArrayBuffer(2 * 1024 * 1024)").catch(&ctx).unwrap_err();
+            assert!(FunctionNode::js_error_text(&ctx, err).contains("out of memory"));
+            let err = ctx.eval::<js::Value, _>("throw null").catch(&ctx).unwrap_err();
+            assert_eq!(FunctionNode::js_error_text(&ctx, err), "null");
+            assert!(ctx.eval::<bool, _>("new ArrayBuffer(32).byteLength === 32").unwrap());
+        });
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn test_it_should_set_node_context_with_stress() {
