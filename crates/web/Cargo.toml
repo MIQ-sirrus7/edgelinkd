@@ -24,3 +24,9 @@ tokio-tungstenite = { workspace = true, optional = true, features = ["rustls-tls
 config = { workspace = true }
 
 edgelink-core = { path = "../core" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = { workspace = true, optional = true }
+
+[features]
+metrics = ["edgelink-core/metrics", "dep:libc"]

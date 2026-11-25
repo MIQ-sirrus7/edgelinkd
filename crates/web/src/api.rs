@@ -71,7 +71,10 @@ fn create_editor_routes() -> Router {
 
 /// Create debug and health check routes
 fn create_debug_routes() -> Router {
-    Router::new().route("/health", get(health_check)).route("/info", get(api_info))
+    let router = Router::new().route("/health", get(health_check)).route("/info", get(api_info));
+    #[cfg(feature = "metrics")]
+    let router = router.route("/metrics", get(crate::metrics::runtime_metrics));
+    router
 }
 
 /// Create the complete API router

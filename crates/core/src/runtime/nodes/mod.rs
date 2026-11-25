@@ -128,6 +128,8 @@ pub struct BaseFlowNodeState {
 #[derive(Debug, Default)]
 pub struct NodeMetrics {
     #[cfg(feature = "metrics")]
+    series_id: std::sync::OnceLock<ElementId>,
+    #[cfg(feature = "metrics")]
     received: AtomicU64,
     #[cfg(feature = "metrics")]
     completed: AtomicU64,
@@ -145,7 +147,7 @@ pub struct NodeMetrics {
     in_flight: AtomicU64,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub struct NodeMetricsSnapshot {
     pub received: u64,
     pub completed: u64,
@@ -158,6 +160,11 @@ pub struct NodeMetricsSnapshot {
 }
 
 impl NodeMetrics {
+    #[cfg(feature = "metrics")]
+    pub fn series_id(&self) -> ElementId {
+        *self.series_id.get_or_init(ElementId::new)
+    }
+
     pub fn snapshot(&self) -> NodeMetricsSnapshot {
         #[cfg(feature = "metrics")]
         {

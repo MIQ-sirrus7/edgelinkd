@@ -982,6 +982,7 @@ dependencies = [
  "edgelink-core",
  "futures-util",
  "inventory",
+ "libc",
  "log 0.4.27",
  "serde",
  "serde_json",

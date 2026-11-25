@@ -43,9 +43,13 @@ impl Engine {
     }
 
     pub fn flow_node_metrics(&self) -> Vec<(ElementId, NodeMetricsSnapshot)> {
-        let mut metrics: Vec<_> = self.inner.all_flow_nodes.iter().map(|node| (*node.key(), node.metrics())).collect();
-        metrics.sort_by_key(|(id, _)| id.to_string());
-        metrics
+        self.flow_nodes().iter().map(|node| (node.id(), node.metrics())).collect()
+    }
+
+    pub fn flow_nodes(&self) -> Vec<Arc<dyn FlowNodeBehavior>> {
+        let mut nodes: Vec<_> = self.inner.all_flow_nodes.iter().map(|entry| entry.value().clone()).collect();
+        nodes.sort_unstable_by_key(|node| node.id());
+        nodes
     }
 
     pub fn find_flow_node_by_name(&self, name: &str) -> crate::Result<Option<Arc<dyn FlowNodeBehavior>>> {

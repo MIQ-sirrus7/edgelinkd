@@ -219,6 +219,17 @@ python scripts/specs_diff.py 3rd-party/node-red \
   --svg-output tests/REDNODES-SPECS-DIFF.svg
 ```
 
+### Runtime metrics
+
+Build with the `metrics` feature to expose `GET /api/metrics`. Each node reports its
+flow, type and counters. To measure input and output rates, divide the change in
+`received` or `emitted_messages` by the elapsed interval in seconds (the difference between the two `elapsedMs` values divided by 1000).
+Start a new series when `seriesId` changes, including after a redeploy of the same flow.
+`delivered_wires` counts downstream deliveries, `in_flight` is a gauge, and
+`processing_nanos` measures elapsed processing time. On Linux, `process.cpuMs` is
+cumulative user and system CPU time and `process.rssBytes` is resident memory.
+Unavailable process measurements are null.
+
 ## Roadmap
 
 ### Static node plug-ins
