@@ -10,6 +10,7 @@ impl Engine {
         log::info!("-- Redeploying flows...");
 
         let elcfg = elcfg.or(self.inner.elcfg.as_ref());
+        EngineArgs::load(elcfg)?.validate_flow_types(reg, &json)?;
         self.publish_event(EngineEvent::FlowDeploymentStarted);
 
         if self.is_running() {

@@ -31,7 +31,8 @@ pub struct WebState {
     pub engine: RwLock<Option<Arc<Engine>>>,      // Engine instance for direct integration
     pub cancel_token: RwLock<Option<CancellationToken>>, // Cancellation token for graceful shutdown
     pub static_dir: PathBuf,                      // Static files directory
-    pub web_handlers: WebHandlerRegistry,         // Dynamic/static web handler registry
+    pub reject_unknown_nodes: bool,
+    pub web_handlers: WebHandlerRegistry, // Dynamic/static web handler registry
 }
 
 /// Implement WebStateCore trait for WebState
@@ -68,6 +69,7 @@ impl WebState {
             engine: RwLock::new(None),   // No engine by default
             cancel_token: RwLock::new(None), // No cancellation token by default
             static_dir: Self::default_static_dir(), // Set static_dir using helper
+            reject_unknown_nodes: false,
             web_handlers: WebHandlerRegistry::new(), // Initialize web handler registry
         })
     }

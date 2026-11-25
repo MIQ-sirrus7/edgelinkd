@@ -24,10 +24,13 @@ use crate::*;
 mod deployment;
 mod lifecycle;
 mod observability;
+mod validation;
+pub use validation::UnknownNodeTypes;
 
 #[derive(Debug, Clone, Deserialize, Default)]
 pub struct EngineArgs {
-    //node_msg_queue_capacity: usize,
+    #[serde(default)]
+    pub reject_unknown_nodes: bool,
 }
 
 impl EngineArgs {
@@ -62,7 +65,7 @@ impl WeakEngine {
 struct InnerEngine {
     shutdown: tokio::sync::RwLock<bool>,
     stop_token: tokio::sync::RwLock<CancellationToken>,
-    _args: EngineArgs,
+    args: EngineArgs,
     /// The configuration this engine was built with. A redeploy without its own configuration
     /// (the web deploy path) reuses this instead of silently falling back to the defaults.
     elcfg: Option<config::Config>,
@@ -103,6 +106,10 @@ impl Engine {
         hex::encode(&*hash)
     }
 
+    pub fn args(&self) -> &EngineArgs {
+        &self.inner.args
+    }
+
     pub fn downgrade(&self) -> WeakEngine {
         WeakEngine { inner: Arc::downgrade(&self.inner) }
     }
@@ -112,6 +119,8 @@ impl Engine {
         json: serde_json::Value,
         elcfg: Option<config::Config>,
     ) -> crate::Result<Engine> {
+        let args = EngineArgs::load(elcfg.as_ref())?;
+        args.validate_flow_types(reg, &json)?;
         let json_values = json::deser::load_flows_json_value(json.clone()).map_err(|e| {
             log::error!("Failed to load NodeRED JSON value: {e}");
             e
@@ -145,7 +154,7 @@ impl Engine {
                 flows: DashMap::new(),
                 _context: Variant::empty_object(),
                 envs,
-                _args: EngineArgs::load(elcfg.as_ref())?,
+                args,
                 elcfg: elcfg.clone(),
                 context_manager,
                 context,

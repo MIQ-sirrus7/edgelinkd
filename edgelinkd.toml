@@ -1,6 +1,8 @@
 [runtime]
 
 [runtime.engine]
+# Reject unregistered node types before saving or replacing the running flows.
+reject_unknown_nodes = false
 
 [runtime.context]
 default = "memory"

@@ -1,6 +1,8 @@
 use crate::handlers::WebState;
 use crate::models::*;
+use axum::response::{IntoResponse, Response};
 use axum::{Extension, extract::Path, http::StatusCode, response::Json};
+use edgelink_core::runtime::engine::UnknownNodeTypes;
 use serde_json::Value;
 use std::path::Path as StdPath;
 use std::sync::Arc;
@@ -21,6 +23,44 @@ async fn load_flows_from_file(
 
     let flows: Vec<serde_json::Value> = serde_json::from_str(&content)?;
     Ok(flows)
+}
+
+pub enum FlowWriteError {
+    Status(StatusCode),
+    UnknownNodes(UnknownNodeTypes),
+}
+
+impl From<StatusCode> for FlowWriteError {
+    fn from(status: StatusCode) -> Self {
+        Self::Status(status)
+    }
+}
+
+impl IntoResponse for FlowWriteError {
+    fn into_response(self) -> Response {
+        match self {
+            Self::Status(status) => status.into_response(),
+            Self::UnknownNodes(error) => (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(serde_json::json!({"code": "unknown_node_types", "nodes": error.0})),
+            )
+                .into_response(),
+        }
+    }
+}
+
+async fn validate_node_types(state: &WebState, flows: &[Value]) -> Result<(), FlowWriteError> {
+    if state.reject_unknown_nodes
+        || state.engine.read().await.as_ref().is_some_and(|engine| engine.args().reject_unknown_nodes)
+    {
+        let registry = state.registry.read().await;
+        registry
+            .as_ref()
+            .ok_or(StatusCode::SERVICE_UNAVAILABLE)?
+            .validate_node_types(flows)
+            .map_err(FlowWriteError::UnknownNodes)?;
+    }
+    Ok(())
 }
 
 /// Save flows to a JSON file
@@ -85,7 +125,7 @@ pub async fn get_flows(Extension(state): Extension<Arc<WebState>>) -> Result<Jso
 pub async fn post_flows(
     Extension(state): Extension<Arc<WebState>>,
     payload: String,
-) -> Result<Json<Value>, StatusCode> {
+) -> Result<Json<Value>, FlowWriteError> {
     log::debug!("Received raw POST payload: {payload}");
 
     // Try to parse the payload
@@ -94,7 +134,7 @@ pub async fn post_flows(
         Err(e) => {
             log::error!("Failed to parse flows payload: {e}");
             log::error!("Raw payload was: {payload}");
-            return Err(StatusCode::BAD_REQUEST);
+            return Err(StatusCode::BAD_REQUEST.into());
         }
     };
 
@@ -106,6 +146,7 @@ pub async fn post_flows(
     // Save flows to file if path is available
     let flows_path_guard = state.flows_file_path.read().await;
     if let Some(flows_path) = flows_path_guard.as_ref() {
+        validate_node_types(&state, &parsed_payload.flows).await?;
         match save_flows_to_file(&parsed_payload.flows, flows_path).await {
             Ok(_) => {
                 log::info!("Flows saved to file: {}", flows_path.display());
@@ -131,7 +172,7 @@ pub async fn post_flows(
                             log::error!("Failed to redeploy flows: {e}");
                             state.comms.send_deploy_notification(false, Some("0")).await;
                             state.comms.send_notification("error", &format!("Failed to redeploy flows: {e}")).await;
-                            return Err(StatusCode::INTERNAL_SERVER_ERROR);
+                            return Err(StatusCode::INTERNAL_SERVER_ERROR.into());
                         }
                     }
                 } else {
@@ -153,12 +194,12 @@ pub async fn post_flows(
                 log::error!("Failed to save flows to file: {e}");
                 state.comms.send_deploy_notification(false, Some("0")).await;
                 state.comms.send_notification("error", &format!("Failed to save flows: {e}")).await;
-                return Err(StatusCode::INTERNAL_SERVER_ERROR);
+                return Err(StatusCode::INTERNAL_SERVER_ERROR.into());
             }
         }
     } else {
         log::error!("No flows file path configured, cannot save flows");
-        return Err(StatusCode::INTERNAL_SERVER_ERROR);
+        return Err(StatusCode::INTERNAL_SERVER_ERROR.into());
     }
 
     let revision = {
@@ -292,28 +333,29 @@ pub async fn get_flow(
 pub async fn post_flow(
     Extension(state): Extension<Arc<WebState>>,
     Json(payload): Json<serde_json::Value>,
-) -> Result<Json<Value>, StatusCode> {
+) -> Result<Json<Value>, FlowWriteError> {
     let flows_path_guard = state.flows_file_path.read().await;
     let mut flows = if let Some(flows_path) = flows_path_guard.as_ref() {
         match load_flows_from_file(flows_path).await {
             Ok(flows) => flows,
             Err(e) => {
                 log::error!("Failed to load flows from file: {e}");
-                return Err(StatusCode::INTERNAL_SERVER_ERROR);
+                return Err(StatusCode::INTERNAL_SERVER_ERROR.into());
             }
         }
     } else {
         log::warn!("No flows file path configured");
-        return Err(StatusCode::INTERNAL_SERVER_ERROR);
+        return Err(StatusCode::INTERNAL_SERVER_ERROR.into());
     };
 
     flows.push(payload.clone());
 
     // Save back to file
     if let Some(flows_path) = flows_path_guard.as_ref() {
+        validate_node_types(&state, &flows).await?;
         if let Err(e) = save_flows_to_file(&flows, flows_path).await {
             log::error!("Failed to save flows to file: {e}");
-            return Err(StatusCode::INTERNAL_SERVER_ERROR);
+            return Err(StatusCode::INTERNAL_SERVER_ERROR.into());
         }
 
         // Restart engine after modification
@@ -328,19 +370,19 @@ pub async fn put_flow(
     Extension(state): Extension<Arc<WebState>>,
     Path(id): Path<String>,
     Json(payload): Json<serde_json::Value>,
-) -> Result<Json<Value>, StatusCode> {
+) -> Result<Json<Value>, FlowWriteError> {
     let flows_path_guard = state.flows_file_path.read().await;
     let mut flows = if let Some(flows_path) = flows_path_guard.as_ref() {
         match load_flows_from_file(flows_path).await {
             Ok(flows) => flows,
             Err(e) => {
                 log::error!("Failed to load flows from file: {e}");
-                return Err(StatusCode::INTERNAL_SERVER_ERROR);
+                return Err(StatusCode::INTERNAL_SERVER_ERROR.into());
             }
         }
     } else {
         log::warn!("No flows file path configured");
-        return Err(StatusCode::INTERNAL_SERVER_ERROR);
+        return Err(StatusCode::INTERNAL_SERVER_ERROR.into());
     };
 
     // Find and update the specified flow
@@ -356,14 +398,15 @@ pub async fn put_flow(
     }
 
     if !found {
-        return Err(StatusCode::NOT_FOUND);
+        return Err(StatusCode::NOT_FOUND.into());
     }
 
     // Save back to file
     if let Some(flows_path) = flows_path_guard.as_ref() {
+        validate_node_types(&state, &flows).await?;
         if let Err(e) = save_flows_to_file(&flows, flows_path).await {
             log::error!("Failed to save flows to file: {e}");
-            return Err(StatusCode::INTERNAL_SERVER_ERROR);
+            return Err(StatusCode::INTERNAL_SERVER_ERROR.into());
         }
 
         // Restart engine after modification
@@ -377,19 +420,19 @@ pub async fn put_flow(
 pub async fn delete_flow(
     Extension(state): Extension<Arc<WebState>>,
     Path(id): Path<String>,
-) -> Result<StatusCode, StatusCode> {
+) -> Result<StatusCode, FlowWriteError> {
     let flows_path_guard = state.flows_file_path.read().await;
     let mut flows = if let Some(flows_path) = flows_path_guard.as_ref() {
         match load_flows_from_file(flows_path).await {
             Ok(flows) => flows,
             Err(e) => {
                 log::error!("Failed to load flows from file: {e}");
-                return Err(StatusCode::INTERNAL_SERVER_ERROR);
+                return Err(StatusCode::INTERNAL_SERVER_ERROR.into());
             }
         }
     } else {
         log::warn!("No flows file path configured");
-        return Err(StatusCode::INTERNAL_SERVER_ERROR);
+        return Err(StatusCode::INTERNAL_SERVER_ERROR.into());
     };
 
     // Find and delete the specified flow
@@ -399,9 +442,10 @@ pub async fn delete_flow(
     if flows.len() < initial_len {
         // Save back to file
         if let Some(flows_path) = flows_path_guard.as_ref() {
+            validate_node_types(&state, &flows).await?;
             if let Err(e) = save_flows_to_file(&flows, flows_path).await {
                 log::error!("Failed to save flows to file: {e}");
-                return Err(StatusCode::INTERNAL_SERVER_ERROR);
+                return Err(StatusCode::INTERNAL_SERVER_ERROR.into());
             }
 
             // Restart engine after modification
@@ -410,6 +454,6 @@ pub async fn delete_flow(
 
         Ok(StatusCode::NO_CONTENT)
     } else {
-        Err(StatusCode::NOT_FOUND)
+        Err(StatusCode::NOT_FOUND.into())
     }
 }

@@ -125,6 +125,10 @@ impl App {
     pub async fn restart_engine(&self) -> crate::Result<()> {
         log::info!("Restarting flow engine...");
 
+        ensure_flows_file_exists(&self.flows_path)?;
+        let json = serde_json::from_slice(&tokio::fs::read(&self.flows_path).await?)?;
+        runtime::engine::EngineArgs::load(Some(&self.env.config))?.validate_flow_types(&self._registry, &json)?;
+
         // Stop the current engine (ignore errors if it's already stopped)
         {
             let engine = self.engine.read().await;
@@ -134,10 +138,7 @@ impl App {
         }
 
         // Load new flows and create new engine
-        let flows_path = &self.flows_path;
-        ensure_flows_file_exists(flows_path)?;
-
-        let new_engine = Engine::with_flows_file(&self._registry, flows_path, Some(self.env.config.clone())).await?;
+        let new_engine = Engine::with_json(&self._registry, json, Some(self.env.config.clone()))?;
 
         // Replace the engine
         {

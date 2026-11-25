@@ -36,6 +36,9 @@ impl WebServer {
             engine: tokio::sync::RwLock::new(None),
             cancel_token: tokio::sync::RwLock::new(Some(cancel_token.clone())),
             static_dir: static_dir.into(),
+            reject_unknown_nodes: edgelink_core::runtime::engine::EngineArgs::load(Some(cfg))
+                .map(|args| args.reject_unknown_nodes)
+                .unwrap_or(true),
             web_handlers: edgelink_core::web::WebHandlerRegistry::new(),
         });
 
