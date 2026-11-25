@@ -49,6 +49,21 @@ def _assert_function_log(entry, level, msg):
     assert entry["id"] == "0000000000000001"
     assert entry["msg"] == msg
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("value", "expected"), [
+    ({"fill": "green", "shape": "dot", "text": 21}, {"fill": "green", "shape": "dot", "text": "21"}),
+    ("ready", {"text": "ready"}), (False, {"text": "false"}), ({}, {}),
+])
+async def test_function_reports_status(value, expected):
+    flow = _function_flow({"type": "function", "func": "node.status(msg.payload);"})
+    flow[1]["wires"] = []
+    flow.append({"id": "3", "z": "100", "type": "status", "scope": ["1"], "wires": [["2"]]})
+    msgs = await run_flow_with_msgs_ntimes(flow, [{"nid": "1", "msg": {"payload": value}}], 1)
+    status = msgs[0]["status"]
+    assert status.pop("source")["type"] == "function"
+    assert status == expected
+
+
 @pytest.mark.describe('function node')
 class TestFunctionNode:
 

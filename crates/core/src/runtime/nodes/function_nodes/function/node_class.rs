@@ -147,8 +147,20 @@ impl<'js> NodeClass {
     }
 
     #[qjs(rename = "status")]
-    fn status(self, _status_obj: Value<'js>, _ctx: Ctx<'js>) -> rquickjs::Result<()> {
-        // do nothing...
+    fn status(&self, value: Value<'js>, ctx: Ctx<'js>) -> rquickjs::Result<()> {
+        let node = self.node.upgrade().ok_or(rquickjs::Error::UnrelatedRuntime)?;
+        let status = if let Some(object) = value.as_object() {
+            let fill: Option<String> = object.get("fill")?;
+            let shape: Option<String> = object.get("shape")?;
+            let text = object.get::<_, Option<js::Coerced<String>>>("text")?.map(|s| s.0);
+            serde_json::from_value(serde_json::json!({ "fill": fill, "shape": shape, "text": text }))
+                .map_err(|err| js::Exception::throw_type(&ctx, &err.to_string()))?
+        } else if value.is_string() || value.is_number() || value.is_bool() {
+            StatusObject { text: Some(js::Coerced::<String>::from_js(&ctx, value)?.0), ..StatusObject::empty() }
+        } else {
+            return Err(js::Exception::throw_type(&ctx, "Invalid node status"));
+        };
+        ctx.spawn(async move { node.report_status(status, CancellationToken::new()).await });
         Ok(())
     }
 
