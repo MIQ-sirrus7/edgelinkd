@@ -25,9 +25,13 @@ mod deployment;
 mod lifecycle;
 mod observability;
 
+mod graph_limits;
+pub use graph_limits::GraphLimits;
+
 #[derive(Debug, Clone, Deserialize, Default)]
 pub struct EngineArgs {
-    //node_msg_queue_capacity: usize,
+    #[serde(default)]
+    pub graph_limits: GraphLimits,
 }
 
 impl EngineArgs {
@@ -62,7 +66,7 @@ impl WeakEngine {
 struct InnerEngine {
     shutdown: tokio::sync::RwLock<bool>,
     stop_token: tokio::sync::RwLock<CancellationToken>,
-    _args: EngineArgs,
+    args: EngineArgs,
     /// The configuration this engine was built with. A redeploy without its own configuration
     /// (the web deploy path) reuses this instead of silently falling back to the defaults.
     elcfg: Option<config::Config>,
@@ -103,6 +107,10 @@ impl Engine {
         hex::encode(&*hash)
     }
 
+    pub fn graph_limits(&self) -> GraphLimits {
+        self.inner.args.graph_limits
+    }
+
     pub fn downgrade(&self) -> WeakEngine {
         WeakEngine { inner: Arc::downgrade(&self.inner) }
     }
@@ -112,6 +120,8 @@ impl Engine {
         json: serde_json::Value,
         elcfg: Option<config::Config>,
     ) -> crate::Result<Engine> {
+        let args = EngineArgs::load(elcfg.as_ref())?;
+        args.graph_limits.check_json(&json)?;
         let json_values = json::deser::load_flows_json_value(json.clone()).map_err(|e| {
             log::error!("Failed to load NodeRED JSON value: {e}");
             e
@@ -145,7 +155,7 @@ impl Engine {
                 flows: DashMap::new(),
                 _context: Variant::empty_object(),
                 envs,
-                _args: EngineArgs::load(elcfg.as_ref())?,
+                args,
                 elcfg: elcfg.clone(),
                 context_manager,
                 context,

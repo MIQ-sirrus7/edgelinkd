@@ -28,6 +28,7 @@ impl WebServer {
             }
         };
         let web_state = Arc::new(WebState {
+            graph_limits: edgelink_core::runtime::engine::EngineArgs::load(Some(cfg)).ok().map(|a| a.graph_limits),
             red_settings: args,
             registry: tokio::sync::RwLock::new(None),
             comms: crate::handlers::CommsManager::new(),

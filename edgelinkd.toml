@@ -2,6 +2,13 @@
 
 [runtime.engine]
 
+# Counts include each subflow instance and its contents. Unused definitions count once.
+# Tabs, groups and comments are excluded. Unset limits are unlimited.
+[runtime.engine.graph_limits]
+# max_nodes = 1000
+# max_functions = 50
+# max_wires = 2000
+
 [runtime.context]
 default = "memory"
 

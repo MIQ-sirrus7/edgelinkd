@@ -4,7 +4,7 @@ use edgelink_core::runtime::paths;
 
 use crate::handlers::CommsManager;
 use crate::models::RedSystemSettings;
-use edgelink_core::runtime::engine::Engine;
+use edgelink_core::runtime::engine::{Engine, GraphLimits};
 use edgelink_core::runtime::engine_events::EngineEvent;
 use edgelink_core::runtime::registry::RegistryHandle;
 use edgelink_core::web::WebHandlerRegistry;
@@ -23,6 +23,7 @@ pub type FlowEngineRestartCallback = Arc<dyn Fn(PathBuf) -> tokio::task::JoinHan
 ///
 /// Always use `Arc<WebState>` for sharing between handlers and layers.
 pub struct WebState {
+    pub graph_limits: Option<GraphLimits>,
     pub red_settings: Arc<RedSystemSettings>,
     pub registry: RwLock<Option<RegistryHandle>>, // Node registry
     pub comms: CommsManager,                      // WebSocket communication manager
@@ -60,6 +61,7 @@ impl WebState {
     /// Construct a new WebState wrapped in Arc for use everywhere.
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
+            graph_limits: Some(GraphLimits::default()),
             red_settings: Arc::new(RedSystemSettings::default()),
             registry: RwLock::new(None), // No registry by default, needs to be set later
             comms: CommsManager::new(),  // Create WebSocket communication manager

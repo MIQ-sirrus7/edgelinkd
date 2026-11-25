@@ -23,6 +23,18 @@ async fn load_flows_from_file(
     Ok(flows)
 }
 
+async fn check_graph_limits(state: &WebState, flows: &[Value]) -> Result<(), StatusCode> {
+    let limits = state.graph_limits.ok_or(StatusCode::INTERNAL_SERVER_ERROR)?;
+    let engine_limits = state.engine.read().await.as_ref().map(|e| e.graph_limits());
+    for limit in std::iter::once(limits).chain(engine_limits.filter(|l| *l != limits)) {
+        limit.check(flows).map_err(|e| {
+            log::warn!("Flow rejected: {e}");
+            StatusCode::UNPROCESSABLE_ENTITY
+        })?;
+    }
+    Ok(())
+}
+
 /// Save flows to a JSON file
 async fn save_flows_to_file(
     flows: &[serde_json::Value],
@@ -106,6 +118,7 @@ pub async fn post_flows(
     // Save flows to file if path is available
     let flows_path_guard = state.flows_file_path.read().await;
     if let Some(flows_path) = flows_path_guard.as_ref() {
+        check_graph_limits(&state, &parsed_payload.flows).await?;
         match save_flows_to_file(&parsed_payload.flows, flows_path).await {
             Ok(_) => {
                 log::info!("Flows saved to file: {}", flows_path.display());
@@ -311,6 +324,7 @@ pub async fn post_flow(
 
     // Save back to file
     if let Some(flows_path) = flows_path_guard.as_ref() {
+        check_graph_limits(&state, &flows).await?;
         if let Err(e) = save_flows_to_file(&flows, flows_path).await {
             log::error!("Failed to save flows to file: {e}");
             return Err(StatusCode::INTERNAL_SERVER_ERROR);
@@ -361,6 +375,7 @@ pub async fn put_flow(
 
     // Save back to file
     if let Some(flows_path) = flows_path_guard.as_ref() {
+        check_graph_limits(&state, &flows).await?;
         if let Err(e) = save_flows_to_file(&flows, flows_path).await {
             log::error!("Failed to save flows to file: {e}");
             return Err(StatusCode::INTERNAL_SERVER_ERROR);
@@ -399,6 +414,7 @@ pub async fn delete_flow(
     if flows.len() < initial_len {
         // Save back to file
         if let Some(flows_path) = flows_path_guard.as_ref() {
+            check_graph_limits(&state, &flows).await?;
             if let Err(e) = save_flows_to_file(&flows, flows_path).await {
                 log::error!("Failed to save flows to file: {e}");
                 return Err(StatusCode::INTERNAL_SERVER_ERROR);
