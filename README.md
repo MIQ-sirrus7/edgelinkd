@@ -74,6 +74,10 @@ git submodule update --init --recursive
 cargo build --release
 ```
 
+To build and package the server without browser assets, set `EDGELINK_SKIP_EDITOR=1` for both
+`cargo build` and `scripts/dist-pack.py`. The resulting `-api-only` package serves the runtime
+API and live WebSocket when started normally. The `--headless` option disables the web server.
+
 **Windows users**: Ensure `patch.exe` is in your PATH (included with Git) and install Visual Studio for MSVC.
 
 **Supported platforms**:

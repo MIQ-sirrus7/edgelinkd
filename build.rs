@@ -23,9 +23,12 @@ fn main() {
     println!("cargo:rustc-env=EDGELINK_VERSION={version}");
 
     set_git_revision_hash();
-    check_patch();
     gen_use_plugins_file();
-    build_static_files();
+    println!("cargo:rerun-if-env-changed=EDGELINK_SKIP_EDITOR");
+    if env::var("EDGELINK_SKIP_EDITOR").as_deref() != Ok("1") {
+        check_patch();
+        build_static_files();
+    }
 }
 
 fn gen_use_plugins_file() {

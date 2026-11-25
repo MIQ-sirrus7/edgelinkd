@@ -107,6 +107,9 @@ def main():
         base_name = f"edgelinkd-dist-{args.target}-{version}"
     else:
         base_name = f"edgelinkd-dist-{args.target}-{dt_str}"
+    skip_editor = os.environ.get("EDGELINK_SKIP_EDITOR") == "1"
+    if skip_editor:
+        base_name += "-api-only"
     if is_windows:
         out_name = base_name + ".zip"
     elif is_linux:
@@ -140,16 +143,12 @@ def main():
                 shutil.copy(dll, bin_dir / dll.name)
 
             # 5. bin/ui_static
-            ui_static_src = ROOT / "target" / "ui_static"
-            for resource in ("index.html", "red/red.min.js", "red/main.min.js", "red/style.min.css", "vendor/vendor.js"):
-                if not (ui_static_src / resource).is_file():
-                    raise FileNotFoundError(f"Missing editor resource: {ui_static_src / resource}")
-            if ui_static_src.exists():
-                print(f"Copying ui_static from {ui_static_src} to {bin_dir / 'ui_static'}", file=sys.stderr)
+            if not skip_editor:
+                ui_static_src = ROOT / "target" / "ui_static"
+                for resource in ("index.html", "red/red.min.js", "red/main.min.js", "red/style.min.css", "vendor/vendor.js"):
+                    if not (ui_static_src / resource).is_file():
+                        raise FileNotFoundError(f"Missing editor resource: {ui_static_src / resource}")
                 copytree(ui_static_src, bin_dir / "ui_static")
-            else:
-                print(f"Error: {ui_static_src} directory not found, aborting packaging.", file=sys.stderr)
-                sys.exit(-1)
 
             # 6. shared directory
             shared_dir = tmp / "shared"
