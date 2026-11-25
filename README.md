@@ -228,6 +228,24 @@ Default builds include the native Rust `serial in`, `serial out`, `serial reques
 when selecting features for a minimal build. Editor assets are copied from the
 pinned `3rd-party/node-red-nodes` submodule; Node.js is not needed at runtime.
 
+An out-of-tree Rust plug-in can use the same `#[flow_node]` and `#[global_node]`
+macros. Add it as an optional dependency of the executable and link it from
+`src/main.rs` so its inventory entries are registered. For example, a dependency
+declared as `example-nodes = { path = "../example-nodes", optional = true }` links as follows.
+
+```rust
+#[cfg(feature = "example-nodes")]
+use example_nodes as _;
+```
+
+Build with `--features example-nodes`. Use the same source and version of
+`edgelink-core` in both crates so they share one registry. For a node declared
+with `module = "example-nodes"`, put the editor HTML (including its help) under
+`ui_static/nodes/example-nodes/` and its icons under
+`ui_static/icons/example-nodes/`. A plug-in can register a `StaticNodeLocale`
+and ship the matching JSON under `ui_static/locales/<language>/`, as the serial
+plug-in does. Ship those files with the editor build that enables the plug-in.
+
 The CBOR plug-in passes all five ported upstream specs and supports a configurable
 message property. The Python test bridge preserves binary values with
 `{"$__el_type":"Buffer","data":[0,127,255]}`; see the

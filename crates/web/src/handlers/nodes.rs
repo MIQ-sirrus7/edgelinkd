@@ -7,7 +7,6 @@ use axum::{
     http::{HeaderMap, StatusCode},
     response::{Html, IntoResponse, Json},
 };
-use edgelink_core::runtime::paths;
 use serde_json::Value;
 use std::collections::HashMap;
 
@@ -35,7 +34,7 @@ pub async fn get_nodes(
 
     if accept_header.contains("text/html") {
         // Return HTML config for all nodes
-        let html_content = generate_nodes_html().await;
+        let html_content = generate_nodes_html(&state.static_dir).await;
         Ok(Html(html_content).into_response())
     } else {
         // Return node list in JSON format - based on actual node registry
@@ -80,9 +79,9 @@ pub async fn get_nodes(
 }
 
 /// Generate HTML config for all nodes
-async fn generate_nodes_html() -> String {
+async fn generate_nodes_html(static_dir: &std::path::Path) -> String {
     // Dynamically generate node HTML at runtime - read and merge all HTML files under Node-RED node directory
-    let node_red_nodes_dir = paths::ui_static_dir().join("nodes");
+    let node_red_nodes_dir = static_dir.join("nodes");
 
     if !node_red_nodes_dir.exists() {
         return get_fallback_nodes_html();

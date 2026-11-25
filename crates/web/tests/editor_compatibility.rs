@@ -16,6 +16,22 @@ fn server(editor: &str) -> WebServer {
 }
 
 #[tokio::test]
+async fn palette_reads_plugins_from_the_servers_static_dir() {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/node-pack");
+    let server = WebServer::new(dir, CancellationToken::new(), &config::Config::default());
+    let response = server
+        .router()
+        .oneshot(Request::get("/nodes").header("accept", "text/html").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), 4096).await.unwrap();
+    let html = std::str::from_utf8(&body).unwrap();
+    assert!(html.contains("[red-module:example-nodes]"));
+    assert!(html.contains("data-help-name=\"example-echo\""));
+}
+
+#[tokio::test]
 async fn code_exchange_explicitly_rejects_unsupported_login() {
     let response = server("monaco")
         .router()
