@@ -149,6 +149,23 @@ cargo build --all
 py.test
 ```
 
+### Export the editor
+
+Run the export against the matching full installation.
+
+```sh
+python scripts/export-editor.py http://127.0.0.1:1888 ./bin/ui_static editor.zip
+```
+
+The ZIP contains the browser files, palette, translated help and examples. Its manifest
+records the registered node sets and maps each path, Accept header and language to a
+content type and archive entry. For localized responses, the default is `en-US`.
+Use the exact language first, then the primary language's
+`-x-fallback` entry for an unknown region, then `und-x-fallback`. The empty key is
+the representation without a language parameter. Serve explicit routes before static
+files. Forward runtime requests such as JSON `/nodes`, `/flows` and `/comms` to the
+connected server. The command prints a digest of the exported assets and responses.
+
 ## Configuration
 
 EdgeLinkd can be configured through command-line arguments and configuration files.
