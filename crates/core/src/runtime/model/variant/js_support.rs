@@ -111,12 +111,8 @@ impl<'js> js::IntoJs<'js> for Variant {
             Variant::Bytes(bytes) => Ok(js::ArrayBuffer::new(ctx.clone(), bytes)?.into_value()),
 
             Variant::Number(num) => {
-                // Integers must be tested before floats: `serde_json::Number::as_f64` also answers
-                // for integers, and going through f64 silently rounds anything above 2^53 (ids).
                 if let Some(i) = num.as_i64() {
                     i.into_js(ctx)
-                } else if let Some(u) = num.as_u64() {
-                    u.into_js(ctx)
                 } else if let Some(f) = num.as_f64() {
                     f.into_js(ctx)
                 } else {
@@ -179,6 +175,11 @@ mod tests {
 
             let v: i64 = ctx.eval("foo.intValue").unwrap();
             assert_eq!(v, 123);
+
+            for n in [1 << 53, (1 << 53) + 1, i64::MAX as u64, 1 << 63, u64::MAX] {
+                let value = Variant::from(json!(n)).into_js(&ctx).unwrap();
+                assert_eq!(value.as_number().unwrap(), n as f64, "{n}");
+            }
 
             let v: std::string::String = ctx.eval("foo.strValue").unwrap();
             assert_eq!(v, "hello".to_owned());
