@@ -80,3 +80,28 @@ async fn editor_bootstrap_matches_advertised_library() {
         }
     }
 }
+
+#[tokio::test]
+async fn read_only_listener_allows_editor_reads_and_skips_node_handlers() {
+    use edgelink_core::web::WebHandlerDescriptor;
+
+    for read_only in [false, true] {
+        let cfg = config::Config::builder().set_override("ui-host.read_only", read_only).unwrap().build().unwrap();
+        let server = WebServer::new(".", CancellationToken::new(), &cfg);
+        server.state.web_handlers.register_route(WebHandlerDescriptor {
+            path: "/test-action".into(),
+            router: axum::routing::get(|| async { "ran" }),
+        });
+        let router = server.router();
+        let response = router.clone().oneshot(Request::get("/settings").body(Body::empty()).unwrap()).await.unwrap();
+        let settings: Value = serde_json::from_slice(&to_bytes(response.into_body(), 16384).await.unwrap()).unwrap();
+        assert_eq!(settings["user"]["permissions"].as_str(), read_only.then_some("read"));
+
+        let post =
+            Request::post("/settings/user").header("content-type", "application/json").body(Body::from("{}")).unwrap();
+        let response = router.clone().oneshot(post).await.unwrap();
+        assert_eq!(response.status(), if read_only { StatusCode::FORBIDDEN } else { StatusCode::OK });
+        let response = router.oneshot(Request::get("/test-action").body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(response.status(), if read_only { StatusCode::NOT_FOUND } else { StatusCode::OK });
+    }
+}

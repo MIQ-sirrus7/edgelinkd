@@ -169,6 +169,10 @@ host = "0.0.0.0"
 port = 1888
 ```
 
+Set `read_only = true` under `[ui-host]` for a viewer listener. The editor can read
+flows and receive live Debug and status messages on `/comms`. The listener rejects
+writes and omits HTTP and WebSocket endpoints provided by nodes.
+
 ## Project Status
 
 The `5.0.9` upgrade branch bundles the Node-RED 5.0.9 editor. Building it requires

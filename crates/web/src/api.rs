@@ -82,6 +82,10 @@ pub fn create_all_routes(web_state: &WebState) -> Router {
         .merge(create_editor_routes())
         .nest("/api", create_debug_routes());
 
+    // Node-provided GET handlers can change a running flow.
+    if web_state.read_only {
+        return router;
+    }
     let wh = web_state.web_handlers.routes_handle();
     for desc in wh.lock().unwrap().iter() {
         log::info!("{}", desc.path);

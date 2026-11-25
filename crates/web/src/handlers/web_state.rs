@@ -23,6 +23,7 @@ pub type FlowEngineRestartCallback = Arc<dyn Fn(PathBuf) -> tokio::task::JoinHan
 ///
 /// Always use `Arc<WebState>` for sharing between handlers and layers.
 pub struct WebState {
+    pub read_only: bool,
     pub red_settings: Arc<RedSystemSettings>,
     pub registry: RwLock<Option<RegistryHandle>>, // Node registry
     pub comms: CommsManager,                      // WebSocket communication manager
@@ -60,6 +61,7 @@ impl WebState {
     /// Construct a new WebState wrapped in Arc for use everywhere.
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
+            read_only: false,
             red_settings: Arc::new(RedSystemSettings::default()),
             registry: RwLock::new(None), // No registry by default, needs to be set later
             comms: CommsManager::new(),  // Create WebSocket communication manager

@@ -1,6 +1,10 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use axum::extract::Request;
+use axum::http::{Method, StatusCode};
+use axum::middleware::{Next, from_fn};
+use axum::response::{IntoResponse, Response};
 use axum::serve;
 use axum::{Extension, Router};
 use tokio::net::TcpListener;
@@ -27,7 +31,16 @@ impl WebServer {
                 Arc::new(RedSystemSettings::default())
             }
         };
+        let read_only = match cfg.get_bool("ui-host.read_only") {
+            Ok(value) => value,
+            Err(config::ConfigError::NotFound(_)) => false,
+            Err(error) => {
+                log::warn!("Invalid ui-host.read_only: {error}; starting read-only");
+                true
+            }
+        };
         let web_state = Arc::new(WebState {
+            read_only,
             red_settings: args,
             registry: tokio::sync::RwLock::new(None),
             comms: crate::handlers::CommsManager::new(),
@@ -104,14 +117,15 @@ impl WebServer {
         let static_service = ServeDir::new(&self.static_dir);
 
         // Use trait object for Extension so handlers using Extension<Arc<dyn WebStateCore + Send + Sync>> work
-        Router::new()
-            .merge(api_routes)
-            .fallback_service(static_service)
-            .layer(axum::middleware::from_fn(crate::handlers::websocket_node_handler))
-            .layer(Extension(self.state.clone()))
-            .layer(Extension(
-                self.state.clone() as Arc<dyn edgelink_core::web::web_state_trait::WebStateCore + Send + Sync>
-            ))
+        let router = api_routes.fallback_service(static_service);
+        let router = if self.state.read_only {
+            router.layer(from_fn(read_only_request))
+        } else {
+            router.layer(from_fn(crate::handlers::websocket_node_handler))
+        };
+        router.layer(Extension(self.state.clone())).layer(Extension(
+            self.state.clone() as Arc<dyn edgelink_core::web::web_state_trait::WebStateCore + Send + Sync>
+        ))
     }
 
     /// Start the web server and return a JoinHandle
@@ -135,5 +149,12 @@ impl WebServer {
                 }
             }
         }))
+    }
+}
+
+async fn read_only_request(request: Request, next: Next) -> Response {
+    match *request.method() {
+        Method::GET | Method::HEAD => next.run(request).await,
+        _ => StatusCode::FORBIDDEN.into_response(),
     }
 }
