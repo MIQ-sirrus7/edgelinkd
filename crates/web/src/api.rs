@@ -71,7 +71,7 @@ fn create_editor_routes() -> Router {
 
 /// Create debug and health check routes
 fn create_debug_routes() -> Router {
-    Router::new().route("/health", get(health_check)).route("/info", get(api_info))
+    Router::new().route("/health", get(health_check)).route("/ready", get(flow_readiness)).route("/info", get(api_info))
 }
 
 /// Create the complete API router

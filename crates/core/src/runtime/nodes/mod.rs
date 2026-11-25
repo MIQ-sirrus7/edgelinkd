@@ -365,6 +365,15 @@ pub trait GlobalNodeBehavior: Send + Sync + FlowsElement {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NodeStartup {
+    #[default]
+    Starting,
+    Ready,
+    Failed,
+}
+
 #[async_trait]
 pub trait FlowNodeBehavior: Send + Sync + FlowsElement {
     fn get_base(&self) -> &BaseFlowNodeState;
@@ -528,6 +537,11 @@ pub trait FlowNodeBehavior: Send + Sync + FlowsElement {
     fn on_loaded(&self) {}
 
     async fn on_starting(&self) {}
+
+    /// Override for nodes that initialize asynchronously after `on_starting`.
+    fn startup_state(&self) -> NodeStartup {
+        NodeStartup::Ready
+    }
 
     /// Publish a structured node log event (`node.log()`/`node.warn()`/... in a node's own terms).
     ///

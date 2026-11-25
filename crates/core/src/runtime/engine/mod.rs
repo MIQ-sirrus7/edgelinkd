@@ -525,6 +525,42 @@ mod tests {
     use serde_json::json;
     use std::time::Duration;
 
+    #[cfg(feature = "js")]
+    #[tokio::test]
+    async fn readiness_tracks_function_startup_and_revision() {
+        use crate::runtime::nodes::NodeStartup;
+        let registry = crate::runtime::registry::RegistryBuilder::default().build().unwrap();
+        let flows = json!([{"type":"tab","id":"10"}, {"type":"function","id":"1","z":"10","func":"return msg;"}]);
+        let engine = Engine::with_json(&registry, flows.clone(), None).unwrap();
+        assert!(engine.flow_readiness().await.is_none());
+        engine.start().await.unwrap();
+        let first_rev = engine.flows_rev().await;
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while !engine.flow_readiness().await.is_some_and(|(rev, nodes)| rev == first_rev && nodes.is_empty()) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+
+        let mut bad = flows;
+        bad[1]["initialize"] = json!("throw new Error('startup failed');");
+        engine.redeploy_flows(bad, &registry, None).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while !engine
+                .flow_readiness()
+                .await
+                .is_some_and(|(rev, nodes)| rev != first_rev && nodes.get("1") == Some(&NodeStartup::Failed))
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        engine.stop().await.unwrap();
+        assert!(engine.flow_readiness().await.is_none());
+    }
+
     fn make_simple_flows_json() -> serde_json::Value {
         let flows_json = json!([
         { "id": "100", "type": "tab", "label": "Flow 1" },

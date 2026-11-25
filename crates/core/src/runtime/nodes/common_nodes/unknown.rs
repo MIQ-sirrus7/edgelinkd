@@ -61,6 +61,10 @@ impl FlowNodeBehavior for UnknownFlowNode {
         &self.base
     }
 
+    fn startup_state(&self) -> NodeStartup {
+        NodeStartup::Failed
+    }
+
     async fn run(self: Arc<Self>, stop_token: CancellationToken) {
         while !stop_token.is_cancelled() {
             stop_token.cancelled().await;

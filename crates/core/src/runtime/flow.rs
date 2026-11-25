@@ -573,6 +573,10 @@ impl Flow {
         self.inner.envs.evalute_env(key)
     }
 
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.inner.stop_token.is_cancelled()
+    }
+
     pub async fn start(&self) -> crate::Result<()> {
         // let mut state = self.shared.state.write().await;
 

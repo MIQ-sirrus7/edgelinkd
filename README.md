@@ -169,6 +169,13 @@ host = "0.0.0.0"
 port = 1888
 ```
 
+`GET /api/ready` returns HTTP 200 after engine startup and 503 while an enabled
+node reports pending or failed startup. The response includes the active flow
+revision and the IDs of those nodes. Function nodes report ready after On Start
+completes, even on a quiet flow. Native nodes can report asynchronous startup
+through `FlowNodeBehavior::startup_state`. The default uses the engine's startup
+hooks. `GET /api/health` checks the web listener.
+
 ## Project Status
 
 The `5.0.9` upgrade branch bundles the Node-RED 5.0.9 editor. Building it requires

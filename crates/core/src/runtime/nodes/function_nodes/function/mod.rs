@@ -76,6 +76,7 @@ where
 pub(crate) struct FunctionNode {
     base: BaseFlowNodeState,
 
+    startup: std::sync::Mutex<NodeStartup>,
     link_events: std::sync::Mutex<std::collections::HashMap<ElementId, tokio::sync::oneshot::Sender<MsgHandle>>>,
     link_event_id: AtomicU64,
     output_count: usize,
@@ -148,7 +149,23 @@ impl FlowNodeBehavior for FunctionNode {
         &self.base
     }
 
+    async fn on_starting(&self) {
+        *self.startup.lock().unwrap() = NodeStartup::Starting;
+    }
+
+    fn startup_state(&self) -> NodeStartup {
+        *self.startup.lock().unwrap()
+    }
+
     async fn run(self: Arc<Self>, stop_token: CancellationToken) {
+        struct TaskExit<'a>(&'a std::sync::Mutex<NodeStartup>);
+        impl Drop for TaskExit<'_> {
+            fn drop(&mut self) {
+                *self.0.lock().unwrap() = NodeStartup::Failed;
+            }
+        }
+        let _exit = TaskExit(&self.startup);
+
         // This is a workaround; ideally, all function nodes should share a runtime. However,
         // for some reason, if the runtime of rquickjs is used as a global variable,
         // the members of node and env will disappear upon the second load.
@@ -180,6 +197,7 @@ impl FlowNodeBehavior for FunctionNode {
                 // It's a fatal error
                 log::error!("[function:{}] Fatal error! Failed to prepare JavaScript context: {:?}", cloned_this.name(), e);
 
+                *cloned_this.startup.lock().unwrap() = NodeStartup::Failed;
                 stop_token.cancel();
                 stop_token.cancelled().await;
                 return;
@@ -190,12 +208,14 @@ impl FlowNodeBehavior for FunctionNode {
                 // It's a fatal error
                 log::error!("[function:{}] Fatal error! Failed to initialize JavaScript environment: {:?}", cloned_this.name(), e);
 
+                *cloned_this.startup.lock().unwrap() = NodeStartup::Failed;
                 stop_token.cancel();
                 stop_token.cancelled().await;
                 return;
             }
             while ctx.execute_pending_job() {}
 
+            *cloned_this.startup.lock().unwrap() = NodeStartup::Ready;
             while !stop_token.is_cancelled() {
                 let sub_ctx = ctx.clone();
                 let cancel = stop_token.child_token();
@@ -289,6 +309,7 @@ impl FunctionNode {
 
         let node = FunctionNode {
             base: base_node,
+            startup: Default::default(),
             link_events: Default::default(),
             link_event_id: AtomicU64::new(1),
             output_count: function_config.output_count.max(1),

@@ -1,4 +1,6 @@
 use super::*;
+use crate::runtime::nodes::NodeStartup;
+use std::collections::BTreeMap;
 
 impl Engine {
     pub fn find_flow_node_by_id(&self, id: &ElementId) -> Option<Arc<dyn FlowNodeBehavior>> {
@@ -118,6 +120,27 @@ impl Engine {
 
     pub fn report_node_status(&self, from: ElementId, status: StatusObject) {
         self.inner.status_channel.send(StatusMessage { sender_id: from, status });
+    }
+
+    /// The active revision and any enabled nodes still starting or unable to start.
+    pub async fn flow_readiness(&self) -> Option<(String, BTreeMap<String, NodeStartup>)> {
+        let stopped = self.inner.shutdown.try_read().ok()?;
+        if *stopped || self.inner.flows.iter().any(|flow| flow.is_cancelled()) {
+            return None;
+        }
+        let mut nodes = BTreeMap::new();
+        for node in self.inner.all_flow_nodes.iter() {
+            let state = node.startup_state();
+            if !node.is_disabled() && state != NodeStartup::Ready {
+                nodes.insert(node.get_base().red_id.clone(), state);
+            }
+        }
+        for node in self.inner.global_nodes.iter() {
+            if !node.get_base().disabled && node.get_base().type_str == wellknown_names::UNKNOWN_GLOBAL_NODE {
+                nodes.insert(node.key().to_string(), NodeStartup::Failed);
+            }
+        }
+        Some((self.flows_rev().await, nodes))
     }
 
     pub fn is_running(&self) -> bool {
