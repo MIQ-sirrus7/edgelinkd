@@ -1,6 +1,11 @@
 use crate::handlers::WebState;
 use crate::models::*;
-use axum::{Extension, extract::Path, http::StatusCode, response::Json};
+use axum::{
+    Extension,
+    extract::Path,
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Json, Response},
+};
 use serde_json::Value;
 use std::path::Path as StdPath;
 use std::sync::Arc;
@@ -53,14 +58,31 @@ async fn restart_engine_if_available(state: &WebState) {
 }
 
 /// Get all flows (Node-RED compatible)
-pub async fn get_flows(Extension(state): Extension<Arc<WebState>>) -> Result<Json<Value>, StatusCode> {
+pub async fn get_flows(
+    Extension(state): Extension<Arc<WebState>>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, Response> {
+    let version = headers.get("node-red-api-version").map(|header| header.as_bytes()).unwrap_or(b"v1");
+    let with_revision = match version {
+        b"" | b"v1" => false,
+        b"v2" => true,
+        _ => {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({
+                    "code": "invalid_api_version", "message": "Invalid API Version requested"
+                })),
+            )
+                .into_response());
+        }
+    };
     let flows_path_guard = state.flows_file_path.read().await;
     let flows = if let Some(flows_path) = flows_path_guard.as_ref() {
         match load_flows_from_file(flows_path).await {
             Ok(flows) => flows,
             Err(e) => {
                 log::error!("Failed to load flows from file: {e}");
-                return Err(StatusCode::INTERNAL_SERVER_ERROR);
+                return Err(StatusCode::INTERNAL_SERVER_ERROR.into_response());
             }
         }
     } else {
@@ -68,6 +90,9 @@ pub async fn get_flows(Extension(state): Extension<Arc<WebState>>) -> Result<Jso
         vec![]
     };
 
+    if !with_revision {
+        return Ok(Json(Value::Array(flows)));
+    }
     let revision = {
         let engine_guard = state.engine.read().await;
         if let Some(engine) = engine_guard.as_ref() { engine.flows_rev().await } else { "1".to_string() }
@@ -79,6 +104,30 @@ pub async fn get_flows(Extension(state): Extension<Arc<WebState>>) -> Result<Jso
     });
 
     Ok(Json(response))
+}
+
+#[cfg(test)]
+mod flows_read_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn get_flows_selects_the_requested_representation() {
+        let state = WebState::new();
+        for (version, expected) in [
+            (None, serde_json::json!([])),
+            (Some("v1"), serde_json::json!([])),
+            (Some("v2"), serde_json::json!({"flows": [], "rev": "1"})),
+        ] {
+            let mut headers = HeaderMap::new();
+            if let Some(version) = version {
+                headers.insert("node-red-api-version", version.parse().unwrap());
+            }
+            assert_eq!(get_flows(Extension(state.clone()), headers).await.unwrap().0, expected);
+        }
+        let mut headers = HeaderMap::new();
+        headers.insert("node-red-api-version", "v3".parse().unwrap());
+        assert_eq!(get_flows(Extension(state), headers).await.unwrap_err().status(), StatusCode::BAD_REQUEST);
+    }
 }
 
 /// Deploy/update all flows (Node-RED compatible)
