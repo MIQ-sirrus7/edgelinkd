@@ -79,12 +79,17 @@ class TestJsonNode:
 
     @pytest.mark.asyncio
     @pytest.mark.it('should log an error if asked to parse an invalid json string')
-    async def test_invalid_json_string(self):
+    @pytest.mark.parametrize(("text", "expected"), [
+        ("temperature unavailable", """Unexpected token 'e', "temperature"... is not valid JSON"""),
+        ('{"sensor":', 'Unexpected end of JSON input'),
+        ('[1 2]', "Expected ',' or ']' after array element in JSON at position 3 (line 1 column 4)"),
+    ])
+    async def test_invalid_json_string(self, text, expected):
         node = {"type": "json"}
-        injections = [{"payload": "foo", "topic": "bar"}]
+        injections = [{"payload": text, "topic": "bar"}]
         msg = await _catch_json_error(node, injections)
         assert msg["error"]["source"]["type"] == "json"
-        assert msg["error"]["message"]
+        assert msg["error"]["message"] == expected
         if isinstance(injections[0].get("schema"), dict):
             assert msg["schemaError"]
             assert msg["schemaError"][0]["keyword"] == "type"
@@ -320,7 +325,7 @@ class TestJsonNode:
         node = {"type": "json", "action": "str"}
         schema = {"type": "object", "properties": {"number": {"type": "number"}}}
         msg = await _catch_json_error(node, [{"payload": '{"number":3,', "schema": schema}])
-        assert "JSON parse error" in msg["error"]["message"]
+        assert msg["error"]["message"] == "Expected double-quoted property name in JSON at position 12 (line 1 column 13)"
         assert msg["payload"] == '{"number":3,'
         assert msg["schema"] == schema
         # A malformed message must not stop the node from processing the next input.

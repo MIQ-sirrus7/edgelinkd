@@ -1,3 +1,5 @@
+mod diagnostics;
+
 use serde::Deserialize;
 use serde_json::{Number, Value as JsonValue};
 use std::sync::Arc;
@@ -117,7 +119,10 @@ impl JsonNode {
                 let instance = match &value {
                     Variant::String(text) => variant_to_json_value(&self.parse_json_string(text)?),
                     Variant::Bytes(bytes) => serde_json::from_slice(bytes).map_err(|error| {
-                        crate::EdgelinkError::InvalidOperation(format!("JSON parse error: {error}"))
+                        crate::EdgelinkError::InvalidOperation(diagnostics::message(
+                            &String::from_utf8_lossy(bytes),
+                            &error,
+                        ))
                     })?,
                     _ => variant_to_json_value(&value),
                 };
@@ -259,7 +264,7 @@ impl JsonNode {
     fn parse_json_string(&self, s: &str) -> crate::Result<Variant> {
         match serde_json::from_str::<JsonValue>(s) {
             Ok(parsed_json) => Ok(json_value_to_variant(parsed_json)),
-            Err(e) => Err(crate::EdgelinkError::InvalidOperation(format!("JSON parse error: {e}")).into()),
+            Err(e) => Err(crate::EdgelinkError::InvalidOperation(diagnostics::message(s, &e)).into()),
         }
     }
 
