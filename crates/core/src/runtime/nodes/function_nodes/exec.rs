@@ -2,6 +2,7 @@
 // Copyright EdgeLink contributors
 // Based on Node-RED 90-exec.js
 
+use anyhow::Context as _;
 use async_trait::async_trait;
 use edgelink_macro::*;
 use serde::de::{self, Deserializer};
@@ -189,12 +190,19 @@ impl ExecNode {
     }
 
     pub fn build(
-        _flow: &Flow,
+        flow: &Flow,
         base_node: BaseFlowNodeState,
         config: &RedFlowNodeConfig,
         _options: Option<&config::Config>,
     ) -> crate::Result<Box<dyn FlowNodeBehavior>> {
         let mut config = ExecNodeConfig::deserialize(&config.rest)?;
+        if matches!(config.timer, None | Some(0.0)) {
+            let default_ms = flow.settings().exec_default_timeout_ms;
+            config.timer = (default_ms != 0).then(|| Duration::from_millis(default_ms).as_secs_f64());
+        }
+        if let Some(seconds) = config.timer.filter(|seconds| *seconds > 0.0) {
+            Duration::try_from_secs_f64(seconds).context("invalid exec timer")?;
+        }
         // Node-RED normalizes these fields before every input is processed.
         config.command = config.command.trim().to_string();
         config.append = config.append.trim().to_string();

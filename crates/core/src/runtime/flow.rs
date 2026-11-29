@@ -32,6 +32,10 @@ pub struct FlowSettings {
     #[serde(default = "default_node_msg_queue_capacity")]
     pub node_msg_queue_capacity: usize,
 
+    /// Default exec timer in milliseconds when a node leaves its timer unset or zero.
+    #[serde(default)]
+    pub exec_default_timeout_ms: u64,
+
     /// How many messages a node may keep buffered while it works on message sequences; `0` means no
     /// limit. This is Node-RED's `nodeMessageBufferMaxLength` settings.js property, which upstream
     /// applies to the nodes operating on sequences (switch, delay, split, sort, batch).
@@ -80,6 +84,7 @@ impl Default for FlowSettings {
     fn default() -> Self {
         Self {
             node_msg_queue_capacity: default_node_msg_queue_capacity(),
+            exec_default_timeout_ms: 0,
             node_message_buffer_max_length: 0,
             tcp_msg_queue_size: default_tcp_msg_queue_size(),
         }
