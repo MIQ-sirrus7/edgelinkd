@@ -92,6 +92,7 @@ futures.workspace = true
 [features]
 default = ["core", "metrics", "js", "jsonata", "nodes_network", "nodes_storage", "nodes_parser", "nodes_file_encodings"]
 core = []
+hardened = []
 metrics = []
 pymod = []
 #js = ["rquickjs", "rquickjs-extra", "llrt_modules"]

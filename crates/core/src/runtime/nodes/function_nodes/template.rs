@@ -180,7 +180,11 @@ impl TemplateNode {
             }
         }
 
-        // Add environment variables
+        // An empty configured template means the rendered source came from the message.
+        if cfg!(feature = "hardened") && self.config.template.is_empty() {
+            return Ok(context_map.build());
+        }
+
         let env_vars: std::collections::HashMap<String, String> = std::env::vars().collect();
         context_map = context_map
             .insert("env", &env_vars)
@@ -248,20 +252,10 @@ impl FlowNodeBehavior for TemplateNode {
             with_uow(self.as_ref(), cancel.child_token(), |node, msg| async move {
                 let msg_guard = msg.read().await;
 
-                // Determine template to use
-                let template_str = if let Some(msg_template) = msg_guard.get("template") {
-                    if let Some(template_from_msg) = msg_template.as_str() {
-                        // Use template from message if node template is empty
-                        if node.config.template.is_empty() {
-                            template_from_msg.to_string()
-                        } else {
-                            node.config.template.clone()
-                        }
-                    } else {
-                        node.config.template.clone()
-                    }
+                let template_str = if node.config.template.is_empty() {
+                    msg_guard.get("template").and_then(Variant::as_str).unwrap_or_default()
                 } else {
-                    node.config.template.clone()
+                    &node.config.template
                 };
 
                 if template_str.is_empty() {
@@ -270,7 +264,7 @@ impl FlowNodeBehavior for TemplateNode {
                 }
 
                 // Render template
-                let rendered = node.render_template(&template_str, &msg_guard)?;
+                let rendered = node.render_template(template_str, &msg_guard)?;
 
                 // Convert output format
                 let converted_result = node.convert_output(rendered)?;
@@ -471,6 +465,31 @@ mod tests {
         assert_eq!(msgs.len(), 1);
         let msg = &msgs[0];
         assert_eq!(msg["payload"], "Greetings World!".into());
+    }
+
+    #[tokio::test]
+    async fn process_environment_depends_on_template_source_in_hardened_builds() {
+        let flows = json!([
+            {"id":"100", "type":"tab"},
+            {"id":"1", "z":"100", "type":"template", "field":"dynamic", "wires":[["2"]]},
+            {"id":"2", "z":"100", "type":"template", "field":"configured", "wires":[["3"]],
+             "template":"configured {{env.CARGO_PKG_NAME}}"},
+            {"id":"3", "z":"100", "type":"test-once"}
+        ]);
+        let input = json!([["1", {
+            "payload":"hello", "env":{"label":"from message"},
+            "template":"{{payload}}/{{env.CARGO_PKG_NAME}}/{{env.label}}"
+        }]]);
+        let engine = crate::runtime::engine::build_test_engine(flows).unwrap();
+        let inputs = Vec::<(ElementId, Msg)>::deserialize(input).unwrap();
+        let msgs = engine.run_once_with_inject(1, std::time::Duration::from_secs(1), inputs).await.unwrap();
+        let package = env!("CARGO_PKG_NAME");
+        assert_eq!(msgs[0]["configured"], format!("configured {package}").into());
+        if cfg!(feature = "hardened") {
+            assert_eq!(msgs[0]["dynamic"], "hello//from message".into());
+        } else {
+            assert!(msgs[0]["dynamic"].as_str().unwrap().starts_with(&format!("hello/{package}/")));
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -175,6 +175,7 @@ version = "5.0.9"
 identifier = "com.github.oldrev.edgelink"
 
 [features]
+hardened = ["edgelink-core/hardened"]
 full = ["default", "rqjs_bindgen", "file_encodings_legacy"]
 default = ["core", "metrics", "js", "jsonata", "nodes_network", "nodes_storage", "nodes_parser", "nodes_file_encodings", "nodes_serialport", "nodes_cbor"]
 nodes_serialport = ["dep:edgelink-nodes-serialport"]
