@@ -76,11 +76,12 @@ cargo build --release
 
 **Windows users**: Ensure `patch.exe` is in your PATH (included with Git) and install Visual Studio for MSVC.
 
-Build with `cargo build --release --features hardened` to enable optional security
-restrictions. In this build, a Mustache template supplied through `msg.template`
-can read message fields, including `msg.env`. Only a template configured on the
-node can read process environment variables. The feature is opt-in for both
-default and `full` builds.
+Mustache templates supplied through `msg.template` can render message fields such
+as `payload` in all builds. By default, they can also read process environment
+variables. Build with `cargo build --release --features hardened` to reserve that
+access for templates configured on the node. In a hardened build, `env` in a
+message-supplied template refers to `msg.env` if present. The `hardened` feature
+is opt-in even for `full` builds.
 
 **Supported platforms**:
 
