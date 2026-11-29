@@ -751,3 +751,35 @@ class TestExecNode:
             assert rc_msg is not None, f"Expected a return code message, got {msgs}"
             assert rc_msg['payload']['code'] == 1
             assert rc_msg['foo'] == "baz"
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(('spawn', 'stdout', 'stderr', 'limit', 'overflow', 'oldrc'), [
+    (False, 'abcd', 'wxyz', 4, None, False),
+    (False, 'abcde', '', 4, 'stdout', False),
+    (False, '', 'vwxyz', 4, 'stderr', True),
+    (False, 'abcde', '', 0, None, False),
+    (True, 'abcde', '', 4, None, False),
+])
+async def test_exec_buffer_limit(spawn, stdout, stderr, limit, overflow, oldrc, tmp_path, monkeypatch):
+    python = 'python' if os.name == 'nt' else 'python3'
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "writer.py").write_text(f"import sys\nsys.stdout.write('{stdout}')\nsys.stderr.write('{stderr}')\n")
+    node = {
+        "type": "exec", "command": f"{python} writer.py", "addpay": False,
+        "useSpawn": spawn, "oldrc": oldrc, "wires": [["2"], ["2"], ["2"]],
+    }
+    config = {"runtime": {**TEST_EDGELINLKD_CONFIG["runtime"], "flow": {"exec_max_buffer_size": limit}}}
+    messages = await run_single_node_with_msgs_ntimes(node, [{}], 2 + bool(stderr), config=config)
+    expected_output = [stdout] + ([stderr] if stderr else [])
+    rc = {"code": 0}
+    if overflow:
+        rc = {"code": "ERR_CHILD_PROCESS_STDIO_MAXBUFFER", "message": f"{overflow} maxBuffer length exceeded"}
+        expected_output = [value[:limit] for value in expected_output]
+
+    assert [m["payload"] for m in messages if isinstance(m["payload"], dict)] == [rc]
+    output = [m for m in messages if isinstance(m["payload"], str)]
+    assert sorted(m["payload"] for m in output) == sorted(expected_output)
+    if spawn:
+        assert all("rc" not in m for m in output)
+    else:
+        assert all(m["rc"] == rc for m in output)

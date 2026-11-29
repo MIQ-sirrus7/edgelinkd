@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
@@ -169,10 +169,28 @@ impl Default for ExecNodeConfig {
 #[flow_node("exec", red_name = "exec")]
 pub struct ExecNode {
     base: BaseFlowNodeState,
+    max_buffer: u64,
     config: ExecNodeConfig,
     /// The running children, keyed by pid: the value is the channel a `kill` message (or the
     /// `timer`) uses to tell the waiting task which signal stopped the process.
     active_processes: Arc<Mutex<HashMap<u32, tokio::sync::oneshot::Sender<String>>>>,
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("{0} maxBuffer length exceeded")]
+struct MaxBufferExceeded(&'static str);
+
+async fn read_exec_output(
+    mut pipe: impl AsyncRead + Unpin,
+    output: &mut Vec<u8>,
+    limit: u64,
+    stream: &'static str,
+) -> crate::Result<()> {
+    (&mut pipe).take(limit).read_to_end(output).await?;
+    if output.len() as u64 == limit && pipe.read(&mut [0]).await? != 0 {
+        return Err(MaxBufferExceeded(stream).into());
+    }
+    Ok(())
 }
 
 impl ExecNode {
@@ -192,13 +210,24 @@ impl ExecNode {
         _flow: &Flow,
         base_node: BaseFlowNodeState,
         config: &RedFlowNodeConfig,
-        _options: Option<&config::Config>,
+        options: Option<&config::Config>,
     ) -> crate::Result<Box<dyn FlowNodeBehavior>> {
+        let max_buffer =
+            match options.map(|settings| settings.get::<u64>("runtime.flow.exec_max_buffer_size")).transpose() {
+                Ok(None | Some(0)) | Err(config::ConfigError::NotFound(_)) => 10_000_000,
+                Ok(Some(bytes)) => bytes,
+                Err(err) => return Err(err.into()),
+            };
         let mut config = ExecNodeConfig::deserialize(&config.rest)?;
         // Node-RED normalizes these fields before every input is processed.
         config.command = config.command.trim().to_string();
         config.append = config.append.trim().to_string();
-        Ok(Box::new(ExecNode { base: base_node, config, active_processes: Arc::new(Mutex::new(HashMap::new())) }))
+        Ok(Box::new(ExecNode {
+            base: base_node,
+            config,
+            max_buffer,
+            active_processes: Arc::new(Mutex::new(HashMap::new())),
+        }))
     }
 
     /// Build the command string from config and message
@@ -589,48 +618,62 @@ impl ExecNode {
             self.report_status_text(StatusFill::Blue, format!("pid:{pid}"), &cancel).await;
         }
         let kill_rx = self.register_process(&child).await;
-        // The pipes have to be drained while the child runs, otherwise a chatty command fills
-        // the pipe buffer and never exits.
-        let mut stdout_pipe = child.stdout.take();
-        let mut stderr_pipe = child.stderr.take();
-        let stdout_task = tokio::spawn(async move {
-            let mut buf = Vec::new();
-            if let Some(pipe) = stdout_pipe.as_mut() {
-                let _ = tokio::io::AsyncReadExt::read_to_end(pipe, &mut buf).await;
-            }
-            buf
-        });
-        let stderr_task = tokio::spawn(async move {
-            let mut buf = Vec::new();
-            if let Some(pipe) = stderr_pipe.as_mut() {
-                let _ = tokio::io::AsyncReadExt::read_to_end(pipe, &mut buf).await;
-            }
-            buf
-        });
-
-        let (code, signal) = self.wait_for_child(&mut child, kill_rx, &cancel).await?;
-        self.unregister_process(pid).await;
-
-        let stdout = stdout_task.await.unwrap_or_default();
-        let stderr = stderr_task.await.unwrap_or_default();
-        let rc = self.rc_payload(code, signal.as_deref());
-        let failed = code != Some(0) || signal.is_some();
-        let simple_rc = if self.config.oldrc && failed {
-            Self::simple_error_payload(code, signal.as_deref(), &stderr)
-        } else {
-            rc.clone()
+        let stdout_pipe = child.stdout.take().expect("stdout was piped");
+        let stderr_pipe = child.stderr.take().expect("stderr was piped");
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let result = tokio::select! {
+            _ = cancel.cancelled() => {
+                let _ = Self::stop_child(&mut child, Some("SIGTERM")).await;
+                Err(crate::EdgelinkError::TaskCancelled.into())
+            },
+            result = async { tokio::try_join!(
+                read_exec_output(stdout_pipe, &mut stdout, self.max_buffer, "stdout"),
+                read_exec_output(stderr_pipe, &mut stderr, self.max_buffer, "stderr"),
+                self.wait_for_child(&mut child, kill_rx, &cancel),
+            ) } => result,
         };
-        match (code, signal.as_deref()) {
-            (Some(0), None) => self.clear_status(&cancel).await,
-            (None, Some(_)) => self.report_status_text(StatusFill::Red, "killed", &cancel).await,
-            (Some(code), _) => self.report_status_text(StatusFill::Red, format!("error:{code}"), &cancel).await,
-            _ => {}
-        }
+        self.unregister_process(pid).await;
+        let (failed, rc) = match result {
+            Ok(((), (), (code, signal))) => {
+                let failed = code != Some(0) || signal.is_some();
+                let rc = if self.config.oldrc && failed {
+                    Self::simple_error_payload(code, signal.as_deref(), &stderr)
+                } else {
+                    self.rc_payload(code, signal.as_deref())
+                };
+                match (code, signal.as_deref()) {
+                    (Some(0), None) => self.clear_status(&cancel).await,
+                    (None, Some(_)) => self.report_status_text(StatusFill::Red, "killed", &cancel).await,
+                    (Some(code), _) => self.report_status_text(StatusFill::Red, format!("error:{code}"), &cancel).await,
+                    _ => {}
+                }
+                (failed, rc)
+            }
+            Err(error) => {
+                if matches!(error.downcast_ref::<EdgelinkError>(), Some(EdgelinkError::TaskCancelled)) {
+                    return Err(error);
+                }
+                // Node.js closes the pipes and requests its default kill signal on overflow.
+                if child.id().is_some() {
+                    Self::stop_child(&mut child, Some("SIGTERM")).await?;
+                }
+                let Some(overflow) = error.downcast_ref::<MaxBufferExceeded>() else { return Err(error) };
+                child.wait().await?;
+                let code = "ERR_CHILD_PROCESS_STDIO_MAXBUFFER";
+                self.report_status_text(StatusFill::Red, format!("error:{code}"), &cancel).await;
+                let rc = Variant::Object(VariantObjectMap::from_iter([
+                    ("code".into(), Variant::String(code.into())),
+                    ("message".into(), Variant::String(overflow.to_string())),
+                ]));
+                (true, rc)
+            }
+        };
 
         // Node-RED always sends the stdout message in this mode - an empty payload included -
         // and carries the return code on it.
         let stdout_payload = Self::payload_from_bytes(&stdout);
-        let output_rc = if self.config.oldrc { failed.then_some(simple_rc.clone()) } else { Some(rc.clone()) };
+        let output_rc = (!self.config.oldrc || failed).then(|| rc.clone());
         self.send_output(&node, &msg, 0, stdout_payload, output_rc.clone(), &cancel).await;
 
         // stderr is only forwarded when the command actually wrote something there.
@@ -643,7 +686,7 @@ impl ExecNode {
         // successful command leaves the third output empty, while the modern format always emits
         // its `{code}` object.
         if !self.config.oldrc || failed {
-            self.send_output(&node, &msg, 2, simple_rc, None, &cancel).await;
+            self.send_output(&node, &msg, 2, rc, None, &cancel).await;
         }
         Ok(())
     }

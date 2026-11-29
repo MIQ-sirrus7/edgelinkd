@@ -94,6 +94,8 @@ node_message_buffer_max_length = 0
 # How many messages the TCP nodes may queue while a connection is busy; the oldest is dropped
 # once the queue is full. This is Node-RED's `tcpMsgQueueSize` settings.js property.
 tcp_msg_queue_size = 1000
+# Node-RED's execMaxBufferSize, in bytes per stream for buffered exec. Zero selects the default.
+exec_max_buffer_size = 10000000
 
 [ui-host]
 host = "127.0.0.1"
