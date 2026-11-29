@@ -1490,3 +1490,18 @@ class TestFunctionLinkCall:
         msg = await _linkcall_flow(other_tab=True, extra=[{'id':'7','z':'300','type':'link in','name':'subroutine','wires':[]}])
         assert "Multiple link-in nodes named 'subroutine' found" in msg['error']['message']
         assert msg['error']['source']['id'] == '0000000000000001'
+
+
+@pytest.mark.asyncio
+async def test_buffer_encoding_and_binary_wire():
+    flows = _function_flow({"type": "function", "func": """
+        msg.payload = Buffer.from([0, 127, 128, 255]).subarray(1, 3);
+        msg.text = Buffer.from("caf\u00e9").toString("hex");
+        return msg;
+    """})
+    flows[1]["wires"] = [["3"]]
+    flows.append({"id": "3", "type": "function", "z": "100", "wires": [["2"]], "func": """
+        return {payload:[Buffer.isBuffer(msg.payload), msg.payload.toString('hex'), msg.text]};
+    """})
+    msgs = await run_flow_with_msgs_ntimes(flows, [{"nid":"1","msg":{}}], 1)
+    assert msgs[0]["payload"] == [True, "7f80", "636166c3a9"]

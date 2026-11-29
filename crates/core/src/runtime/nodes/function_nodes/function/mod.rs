@@ -17,6 +17,7 @@ use crate::runtime::flow::Flow;
 use crate::runtime::nodes::*;
 use edgelink_macro::*;
 
+mod buffer;
 mod context_class;
 mod edgelink_class;
 mod env_class;
@@ -460,6 +461,7 @@ impl FunctionNode {
         // js::Class::<edgelink_class::EdgelinkClass>::register(&ctx)?;
 
         ::rquickjs_extra::console::init(ctx)?;
+        ctx.globals().set("__edgelinkLoadBuffer", js::Func::from(buffer::load))?;
         ctx.globals().set("__edgelink", edgelink_class::EdgelinkClass::default())?;
 
         /*

@@ -68,6 +68,12 @@ impl<'js> js::FromJs<'js> for Variant {
                                 message: Some(format!("Failed to create Regex from: '{re_str}'")),
                             }),
                         }
+                    } else if let Some(bytes) = jo.as_typed_array::<u8>() {
+                        bytes.as_bytes().map(|v| Variant::Bytes(v.to_vec())).ok_or_else(|| js::Error::FromJs {
+                            from: "Uint8Array",
+                            to: "Variant::Bytes",
+                            message: None,
+                        })
                     } else if let Some(buf) = jo.as_array_buffer() {
                         match buf.as_bytes() {
                             Some(bytes) => Ok(Variant::Bytes(bytes.to_vec())),
@@ -108,7 +114,16 @@ impl<'js> js::IntoJs<'js> for Variant {
 
             Variant::Bool(b) => b.into_js(ctx),
 
-            Variant::Bytes(bytes) => Ok(js::ArrayBuffer::new(ctx.clone(), bytes)?.into_value()),
+            Variant::Bytes(bytes) => {
+                let buffer = js::ArrayBuffer::new(ctx.clone(), bytes)?;
+                if ctx.globals().contains_key("__edgelinkLoadBuffer")? {
+                    let constructor: js::Function = ctx.globals().get("Buffer")?;
+                    let from: js::Function = constructor.get("from")?;
+                    from.call((js::function::This(constructor), buffer))
+                } else {
+                    Ok(buffer.into_value())
+                }
+            }
 
             Variant::Number(num) => {
                 // Integers must be tested before floats: `serde_json::Number::as_f64` also answers

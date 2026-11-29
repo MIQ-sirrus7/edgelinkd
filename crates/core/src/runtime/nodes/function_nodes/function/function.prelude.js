@@ -4,17 +4,19 @@
 // into the function node sandbox (`RED: { util: { ...RED.util, getSetting: ... } }` in
 // `nodes/core/function/10-function.js`), which is what this file reproduces.
 //
-// Two deliberate differences from the Node.js original, both forced by the embedded sandbox:
-//
-//  * There is no Node.js `Buffer`. Binary values cross the Rust <-> JavaScript boundary as
-//    `ArrayBuffer`/`Uint8Array` (see `Variant::Bytes` in `model/variant/js_support.rs`), so the
-//    byte helpers below work on that type: `ensureBuffer` yields a `Uint8Array` and
-//    `ensureString` decodes one as UTF-8.
+Object.defineProperty(globalThis, "Buffer", {
+    configurable: true,
+    get() {
+        const Buffer = __edgelinkLoadBuffer();
+        Object.defineProperty(globalThis, "Buffer", {value: Buffer, writable: true, configurable: true});
+        return Buffer;
+    },
+});
 const RED = (function () {
     const hasOwnProperty = Object.prototype.hasOwnProperty;
 
     // ---------------------------------------------------------------------------------------
-    // Byte helpers - the sandbox's stand-in for Node's `Buffer`
+    // Byte helpers
     // ---------------------------------------------------------------------------------------
 
     /// `Buffer.isBuffer(o)`
@@ -287,19 +289,18 @@ const RED = (function () {
 
     /**
      * Converts the provided argument to bytes, using type-dependent methods.
-     *
-     * Node-RED returns a `Buffer`; the sandbox has no `Buffer`, so this returns the binary type it
-     * does have: a `Uint8Array` (which the Rust side reads back as `Variant::Bytes`).
      */
     function ensureBuffer(o) {
-        if (isBytes(o)) {
-            return toU8(o);
+        if (Buffer.isBuffer(o)) {
+            return o;
+        } else if (isBytes(o)) {
+            return Buffer.from(toU8(o));
         } else if (typeof o === "object") {
             o = JSON.stringify(o);
         } else if (typeof o !== "string") {
             o = "" + o;
         }
-        return utf8Encode(o);
+        return Buffer.from(o);
     }
 
     /**
@@ -340,6 +341,9 @@ const RED = (function () {
         }
         if (value instanceof RegExp) {
             return new RegExp(value);
+        }
+        if (value instanceof Uint8Array && value._isBuffer === true) {
+            return Buffer.from(value);
         }
         if (value instanceof ArrayBuffer) {
             return value.slice(0);
