@@ -350,31 +350,15 @@ class TestFunctionNode:
         assert msgs[0]["count0"] == "0"
         assert msgs[0]["count1"] == "1"
 
-    @pytest.mark.skip(reason="the sandbox context API takes one key/value pair per call; Node-RED's "
-                             "array form (`context.set([k1,k2],[v1,v2])`) is not implemented")
     @pytest.mark.asyncio
     @pytest.mark.it('should set two persistable node context (single call, w/o callback)')
     async def test_it_should_set_two_persistable_node_context_single_call_w_o_callback(self):
-        flows = [
-            {"id": "100", "type": "tab"},  # flow 1
-            {"id": "1", "type": "function", "z": "100", "wires": [["2"]], "func":
-             r"""
-                context.set(['count1', 'count2'], ['0', '1'], 'memory1', err => {
-                    msg.count0 = context.get('count1', 'memory1');
-                    msg.count1 = context.get('count2', 'memory1');
-                }); 
-                return msg;
-             """},
-            {"id": "2", "z": "100", "type": "test-once"},
-        ]
-        injections = [
-            {"nid": "1", "msg": {'payload': 'foo', 'topic': 'bar'}}
-        ]
-        msgs = await run_flow_with_msgs_ntimes(flows, injections, 1)
-        assert msgs[0]["topic"] == "bar"
-        assert msgs[0]["payload"] == "foo"
-        assert msgs[0]["count0"] == "0"
-        assert msgs[0]["count1"] == "1"
+        script = """context.set(['a','b'], [0, 5], 'memory1');
+            const [a,b,c] = context.get(['a','b','c'], 'memory1');
+            return {payload: [a,b,c === undefined]};"""
+        flows = _function_flow({"type": "function", "func": script})
+        msgs = await run_flow_with_msgs_ntimes(flows, [{"nid": "1", "msg": {}}], 1)
+        assert msgs[0]["payload"] == [0, 5, True]
 
     @pytest.mark.asyncio
     @pytest.mark.it('should set persistable node context (w callback)')
@@ -1144,12 +1128,19 @@ class TestFunctionNode:
         assert logs[0]["type"] == "function"
         assert logs[0]["id"] == "0000000000000001"
 
-    @pytest.mark.skip(reason="the sandbox context API takes one key/value pair per call; Node-RED's "
-                             "array form (`context.set([k1,k2],[v1,v2])`) is not implemented")
     @pytest.mark.asyncio
     @pytest.mark.it('should set two persistable node context (single call, w callback)')
     async def test_it_should_set_two_persistable_node_context_single_call_w_callback(self):
-        pass
+        script = """context.set(['a','b'], [0, 5], 'memory1', err => {
+                if (err) throw err;
+                context.get(['a','b','c'], 'memory1', (err, a, b, c) => {
+                    if (err) throw err;
+                    node.send({payload: [a,b,c === undefined]});
+                });
+            });"""
+        flows = _function_flow({"type": "function", "func": script})
+        msgs = await run_flow_with_msgs_ntimes(flows, [{"nid": "1", "msg": {}}], 1)
+        assert msgs[0]["payload"] == [0, 5, True]
 
     @pytest.mark.describe('Logger')
     class TestLogger:
@@ -1490,3 +1481,17 @@ class TestFunctionLinkCall:
         msg = await _linkcall_flow(other_tab=True, extra=[{'id':'7','z':'300','type':'link in','name':'subroutine','wires':[]}])
         assert "Multiple link-in nodes named 'subroutine' found" in msg['error']['message']
         assert msg['error']['source']['id'] == '0000000000000001'
+
+
+@pytest.mark.asyncio
+async def test_clear_context_with_undefined():
+    script = """
+        flow.set("a", 1);
+        flow.set("a", undefined);
+        flow.set("a", undefined);
+        flow.set("b", null);
+        return {payload: [flow.keys(), flow.get("a") === undefined, flow.get("b") === null]};
+    """
+    msgs = await run_flow_with_msgs_ntimes(_function_flow({"type": "function", "func": script}),
+                                           [{"nid": "1", "msg": {}}], 1)
+    assert msgs[0]["payload"] == [["b"], True, True]

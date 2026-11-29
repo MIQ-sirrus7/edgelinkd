@@ -210,8 +210,11 @@ impl Context {
         if let Some(value) = value {
             store.set_one(&self.inner.scope, &path, value).await
         } else {
-            let _ = store.remove_one(&self.inner.scope, &path).await?;
-            Ok(())
+            match store.remove_one(&self.inner.scope, &path).await {
+                Ok(_) => Ok(()),
+                Err(e) if matches!(e.downcast_ref::<EdgelinkError>(), Some(EdgelinkError::OutOfRange)) => Ok(()),
+                Err(e) => Err(e),
+            }
         }
     }
 }
