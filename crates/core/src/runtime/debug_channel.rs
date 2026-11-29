@@ -66,6 +66,8 @@ pub fn encode_debug_value(value: Option<&Variant>) -> (String, String) {
     match value {
         None => ("(undefined)".to_string(), "undefined".to_string()),
         Some(value) => match value {
+            Variant::Undefined => ("(undefined)".into(), "undefined".into()),
+            Variant::NonFinite(f) => (Variant::non_finite_text(*f).into(), "number".into()),
             Variant::Null => ("(undefined)".to_string(), "null".to_string()),
             Variant::Bool(b) => (b.to_string(), "boolean".to_string()),
             Variant::Number(n) => (n.to_string(), "number".to_string()),
@@ -198,6 +200,8 @@ fn reviver_json(value: &Variant) -> String {
 fn inspect_value(value: &Variant) -> String {
     match value {
         Variant::Null => "null".to_string(),
+        Variant::Undefined => "undefined".into(),
+        Variant::NonFinite(f) => Variant::non_finite_text(*f).into(),
         Variant::Bool(b) => b.to_string(),
         Variant::Number(n) => n.to_string(),
         Variant::String(s) => format!("'{}'", escape_js_string(s)),

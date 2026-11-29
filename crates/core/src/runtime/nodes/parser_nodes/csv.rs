@@ -479,6 +479,8 @@ impl CsvNode {
             // Node-RED renders a value through `ensureString`, which turns `null` into "null" (the
             // undefined case is handled before this point and becomes an empty field).
             Variant::Null => "null".to_string(),
+            Variant::Undefined => "undefined".into(),
+            Variant::NonFinite(f) => Variant::non_finite_text(*f).into(),
             Variant::String(s) => s.clone(),
             Variant::Number(n) => n.to_string(),
             Variant::Bool(b) => b.to_string(),
@@ -1331,6 +1333,8 @@ fn ensure_string(value: &Variant) -> String {
         Variant::String(text) => text.clone(),
         Variant::Bytes(bytes) => String::from_utf8_lossy(bytes).to_string(),
         Variant::Null => "null".to_string(),
+        Variant::Undefined => "undefined".into(),
+        Variant::NonFinite(f) => Variant::non_finite_text(*f).into(),
         Variant::Bool(value) => value.to_string(),
         Variant::Number(number) => number.to_string(),
         Variant::Object(_) | Variant::Array(_) => serde_json::to_string(value).unwrap_or_default(),

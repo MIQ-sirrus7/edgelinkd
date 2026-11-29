@@ -69,6 +69,10 @@ pub enum Variant {
     #[default]
     Null,
 
+    /// JavaScript values that cannot be represented directly in JSON.
+    Undefined,
+    NonFinite(f64),
+
     /// Represents a floating-point number or a 64-bit integer number.
     Number(serde_json::Number),
 
@@ -97,7 +101,8 @@ pub enum Variant {
 impl PartialEq for Variant {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
-            (Variant::Null, Variant::Null) => true,
+            (Variant::Undefined, Variant::Undefined) | (Variant::Null, Variant::Null) => true,
+            (Variant::NonFinite(a), Variant::NonFinite(b)) => a == b,
             (Variant::Number(a), Variant::Number(b)) => a == b,
             (Variant::String(a), Variant::String(b)) => a == b,
             (Variant::Bool(a), Variant::Bool(b)) => a == b,
@@ -114,6 +119,16 @@ impl PartialEq for Variant {
 impl Eq for Variant {}
 
 impl Variant {
+    pub fn non_finite_text(f: f64) -> &'static str {
+        if f.is_nan() {
+            "NaN"
+        } else if f.is_sign_positive() {
+            "Infinity"
+        } else {
+            "-Infinity"
+        }
+    }
+
     pub fn empty_string() -> Variant {
         Variant::String("".into())
     }
@@ -234,7 +249,7 @@ impl Variant {
     }
 
     pub fn is_number(&self) -> bool {
-        matches!(*self, Variant::Number(_))
+        matches!(*self, Variant::Number(_) | Variant::NonFinite(_))
     }
 
     pub fn is_integer(&self) -> bool {
@@ -266,6 +281,7 @@ impl Variant {
     pub fn is_f64(&self) -> bool {
         match self {
             Variant::Number(n) => n.is_f64(),
+            Variant::NonFinite(_) => true,
             _ => false,
         }
     }
@@ -280,6 +296,7 @@ impl Variant {
     pub fn as_f64(&self) -> Option<f64> {
         match self {
             Variant::Number(number) => number.as_f64(),
+            Variant::NonFinite(f) => Some(*f),
             _ => None,
         }
     }
@@ -327,6 +344,8 @@ impl Variant {
         match self {
             Variant::String(s) => Ok(s.clone()),
             Variant::Number(f) => Ok(f.to_string()),
+            Variant::NonFinite(f) => Ok(Self::non_finite_text(*f).to_owned()),
+            Variant::Undefined => Ok("undefined".into()),
             Variant::Bool(b) => Ok(b.to_string()),
             _ => Err(EdgelinkError::InvalidOperation("Bad type".into()).into()),
         }
@@ -424,7 +443,7 @@ impl Variant {
 
     pub fn len(&self) -> usize {
         match self {
-            Variant::Null => 0,
+            Variant::Null | Variant::Undefined => 0,
             Variant::Object(object) => object.len(),
             Variant::Array(array) => array.len(),
             Variant::Bytes(bytes) => bytes.len(),
@@ -435,7 +454,8 @@ impl Variant {
 
     pub fn is_empty(&self) -> bool {
         match self {
-            Variant::Null => true,
+            Variant::Null | Variant::Undefined => true,
+            Variant::NonFinite(f) => f.is_nan(),
             Variant::Object(object) => object.is_empty(),
             Variant::Array(array) => array.is_empty(),
             Variant::Bytes(bytes) => bytes.is_empty(),
@@ -655,6 +675,8 @@ impl Debug for Variant {
     fn fmt(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
         match self {
             Variant::Null => formatter.write_str("Null"),
+            Variant::Undefined => formatter.write_str("Undefined"),
+            Variant::NonFinite(f) => Debug::fmt(f, formatter),
             Variant::Bool(boolean) => write!(formatter, "Bool({boolean})"),
             Variant::Number(number) => Debug::fmt(number, formatter),
             Variant::String(string) => write!(formatter, "String({string:?})"),
@@ -683,6 +705,8 @@ impl PartialOrd for Variant {
             (Variant::Number(n1), Variant::Number(n2)) if n1.is_u64() && n2.is_u64() => {
                 n1.as_u64().partial_cmp(&n2.as_u64())
             }
+            (Variant::NonFinite(a), b) => a.partial_cmp(&b.as_f64()?),
+            (a, Variant::NonFinite(b)) => a.as_f64()?.partial_cmp(b),
             (Variant::Number(n1), Variant::Number(n2)) => n1.as_f64().partial_cmp(&n2.as_f64()),
             (Variant::Date(a), Variant::Date(b)) => a.partial_cmp(b),
             (Variant::Bytes(a), Variant::Bytes(b)) => a.partial_cmp(b),

@@ -9,7 +9,7 @@ mod js {
 impl<'js> js::FromJs<'js> for Variant {
     fn from_js(_ctx: &js::Ctx<'js>, jv: js::Value<'js>) -> js::Result<Variant> {
         match jv.type_of() {
-            js::Type::Undefined => Ok(Variant::Null),
+            js::Type::Undefined => Ok(Variant::Undefined),
 
             js::Type::Null => Ok(Variant::Null),
 
@@ -129,6 +129,8 @@ impl<'js> js::IntoJs<'js> for Variant {
             }
 
             Variant::Null => Ok(js::Value::new_null(ctx.clone())),
+            Variant::Undefined => Ok(js::Value::new_undefined(ctx.clone())),
+            Variant::NonFinite(f) => f.into_js(ctx),
 
             Variant::Object(map) => map.into_js(ctx),
 

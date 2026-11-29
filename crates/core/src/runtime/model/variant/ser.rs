@@ -8,7 +8,7 @@ impl Serialize for Variant {
         S: serde::Serializer,
     {
         match self {
-            Variant::Null => serializer.serialize_none(),
+            Variant::Null | Variant::Undefined | Variant::NonFinite(_) => serializer.serialize_none(),
             Variant::Number(v) => v.serialize(serializer),
             Variant::String(v) => serializer.serialize_str(v),
             Variant::Bool(v) => serializer.serialize_bool(*v),
@@ -32,8 +32,8 @@ impl Serialize for Variant {
                 seq.end()
             }
             Variant::Object(v) => {
-                let mut map = serializer.serialize_map(Some(v.len()))?;
-                for (k, v) in v {
+                let mut map = serializer.serialize_map(None)?;
+                for (k, v) in v.iter().filter(|(_, value)| !matches!(value, Variant::Undefined)) {
                     map.serialize_entry(k, v)?;
                 }
                 map.end()

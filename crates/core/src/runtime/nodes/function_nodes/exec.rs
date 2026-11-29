@@ -230,6 +230,8 @@ impl ExecNode {
     fn js_to_string(value: &Variant) -> String {
         match value {
             Variant::Null => "null".to_string(),
+            Variant::Undefined => "undefined".into(),
+            Variant::NonFinite(f) => Variant::non_finite_text(*f).into(),
             Variant::String(value) => value.clone(),
             Variant::Number(value) => value.to_string(),
             Variant::Bool(value) => value.to_string(),

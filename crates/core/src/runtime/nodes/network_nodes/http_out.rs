@@ -251,7 +251,7 @@ impl HttpOutNode {
                 }
                 Ok(s.into_bytes())
             }
-            Variant::Null => Ok(Vec::new()),
+            Variant::Null | Variant::Undefined => Ok(Vec::new()),
             _ => {
                 // For other types, convert to string
                 let s = format!("{payload:?}");
@@ -265,7 +265,7 @@ impl HttpOutNode {
 
     fn variant_to_json_value(variant: &Variant) -> Value {
         match variant {
-            Variant::Null => Value::Null,
+            Variant::Undefined | Variant::NonFinite(_) | Variant::Null => Value::Null,
             Variant::Bool(b) => Value::Bool(*b),
             Variant::Number(n) => Value::Number(n.clone()),
             Variant::String(s) => Value::String(s.clone()),
@@ -275,7 +275,7 @@ impl HttpOutNode {
             }
             Variant::Object(obj) => {
                 let mut json_obj = serde_json::Map::new();
-                for (k, v) in obj {
+                for (k, v) in obj.iter().filter(|(_, v)| !matches!(v, Variant::Undefined)) {
                     json_obj.insert(k.clone(), Self::variant_to_json_value(v));
                 }
                 Value::Object(json_obj)

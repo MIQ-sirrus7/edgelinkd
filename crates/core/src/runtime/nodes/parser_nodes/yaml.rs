@@ -207,7 +207,8 @@ fn yaml_value_to_variant(yaml_value: yaml::Value) -> Variant {
 #[cfg(feature = "nodes_yaml")]
 fn variant_to_yaml_value(variant: &Variant) -> yaml::Value {
     match variant {
-        Variant::Null => yaml::Value::Null,
+        Variant::Undefined | Variant::Null => yaml::Value::Null,
+        Variant::NonFinite(f) => yaml::Value::Number((*f).into()),
         Variant::Bool(b) => yaml::Value::Bool(*b),
         Variant::Number(n) => {
             if let Some(i) = n.as_i64() {

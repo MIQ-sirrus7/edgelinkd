@@ -114,6 +114,8 @@ fn number(value: &serde_json::Value) -> f64 {
 fn js_string(value: &Variant) -> String {
     match value {
         Variant::Null => "null".into(),
+        Variant::Undefined => "undefined".into(),
+        Variant::NonFinite(f) => Variant::non_finite_text(*f).into(),
         Variant::Bytes(b) => String::from_utf8_lossy(b).into_owned(),
         Variant::Array(a) => a
             .iter()

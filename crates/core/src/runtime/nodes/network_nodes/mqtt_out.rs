@@ -402,7 +402,8 @@ impl MqttOutNode {
     /// Convert payload to bytes following Node-RED rules
     fn convert_payload_to_bytes(payload: &Variant) -> crate::Result<Vec<u8>> {
         match payload {
-            Variant::Null => Ok(Vec::new()),
+            Variant::Null | Variant::Undefined => Ok(Vec::new()),
+            Variant::NonFinite(f) => Ok(Variant::non_finite_text(*f).as_bytes().to_vec()),
             Variant::String(s) => Ok(s.as_bytes().to_vec()),
             Variant::Bytes(bytes) => Ok(bytes.clone()),
             Variant::Number(n) => Ok(n.to_string().into_bytes()),

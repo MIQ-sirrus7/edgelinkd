@@ -1490,3 +1490,20 @@ class TestFunctionLinkCall:
         msg = await _linkcall_flow(other_tab=True, extra=[{'id':'7','z':'300','type':'link in','name':'subroutine','wires':[]}])
         assert "Multiple link-in nodes named 'subroutine' found" in msg['error']['message']
         assert msg['error']['source']['id'] == '0000000000000001'
+
+
+@pytest.mark.asyncio
+async def test_javascript_values_survive_a_wire_and_stringify_as_json():
+    flows = _function_flow({"type": "function", "func": """
+        msg.payload = {x: undefined, y: null, a: [undefined, NaN, Infinity, -Infinity]};
+        return msg;
+    """})
+    flows[1]["wires"] = [["3"]]
+    flows.append({"id": "3", "type": "function", "z": "100", "wires": [["2"]], "func": """
+        const p = msg.payload;
+        return {payload: [Object.hasOwn(p, "x"), p.x === undefined, p.y === null,
+            p.a[0] === undefined, Number.isNaN(p.a[1]), p.a[2] === Infinity, p.a[3] === -Infinity,
+            JSON.parse(JSON.stringify(p))]};
+    """})
+    msgs = await run_flow_with_msgs_ntimes(flows, [{"nid": "1", "msg": {}}], 1)
+    assert msgs[0]["payload"] == [True] * 7 + [{"y": None, "a": [None] * 4}]

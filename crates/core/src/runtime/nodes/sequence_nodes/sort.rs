@@ -281,6 +281,8 @@ fn js_string(value: &Variant) -> String {
     match value {
         Variant::String(s) => s.clone(),
         Variant::Null => "null".into(),
+        Variant::Undefined => "undefined".into(),
+        Variant::NonFinite(f) => Variant::non_finite_text(*f).into(),
         Variant::Array(a) => a
             .iter()
             .map(|v| if matches!(v, Variant::Null) { String::new() } else { js_string(v) })

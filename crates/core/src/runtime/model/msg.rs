@@ -237,7 +237,7 @@ impl serde::Serialize for Msg {
         if self.link_call_stack.is_some() {
             map.serialize_entry(wellknown::LINK_SOURCE_PROPERTY, &self.link_call_stack)?;
         }
-        for (k, v) in self.body.as_object().unwrap().iter() {
+        for (k, v) in self.body.as_object().unwrap().iter().filter(|(_, v)| !matches!(v, Variant::Undefined)) {
             map.serialize_entry(k, v)?;
         }
         map.end()

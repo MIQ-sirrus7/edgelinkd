@@ -173,10 +173,12 @@ impl JsonNode {
                             }
                         }
                         // Only treat as buffer-like in Parse mode, not in Auto/Stringify
-                        Variant::Array(_) | Variant::Object(_) | Variant::Bool(_) | Variant::Number(_) => {
-                            self.stringify_value(&value)
-                        }
-                        Variant::Null | Variant::Date(_) | Variant::Regexp(_) => {
+                        Variant::Array(_)
+                        | Variant::Object(_)
+                        | Variant::Bool(_)
+                        | Variant::Number(_)
+                        | Variant::NonFinite(_) => self.stringify_value(&value),
+                        Variant::Undefined | Variant::Null | Variant::Date(_) | Variant::Regexp(_) => {
                             // Pass through without processing
                             Ok(value)
                         }
@@ -228,6 +230,8 @@ impl JsonNode {
                         | Variant::Bool(_)
                         | Variant::Number(_)
                         | Variant::Null
+                        | Variant::Undefined
+                        | Variant::NonFinite(_)
                         | Variant::Date(_)
                         | Variant::Regexp(_) => {
                             // Already an object or other type, pass through
@@ -286,9 +290,9 @@ impl JsonNode {
                 match value {
                     Variant::String(_) => true,
                     Variant::Object(_) | Variant::Array(_) => true,
-                    Variant::Bool(_) | Variant::Number(_) => true,
+                    Variant::Bool(_) | Variant::Number(_) | Variant::NonFinite(_) => true,
                     Variant::Bytes(_) => true,
-                    Variant::Null | Variant::Date(_) | Variant::Regexp(_) => false,
+                    Variant::Undefined | Variant::Null | Variant::Date(_) | Variant::Regexp(_) => false,
                 }
             }
             JsonAction::Parse => {
@@ -584,7 +588,7 @@ fn json_value_to_variant(json_value: JsonValue) -> Variant {
 /// Convert a Variant to a JSON value
 fn variant_to_json_value(variant: &Variant) -> JsonValue {
     match variant {
-        Variant::Null => JsonValue::Null,
+        Variant::Null | Variant::Undefined | Variant::NonFinite(_) => JsonValue::Null,
         Variant::Bool(b) => JsonValue::Bool(*b),
         Variant::Number(n) => JsonValue::Number(n.clone()),
         Variant::String(s) => JsonValue::String(s.clone()),
@@ -593,8 +597,11 @@ fn variant_to_json_value(variant: &Variant) -> JsonValue {
             JsonValue::Array(json_array)
         }
         Variant::Object(obj) => {
-            let json_obj: serde_json::Map<String, JsonValue> =
-                obj.iter().map(|(k, v)| (k.clone(), variant_to_json_value(v))).collect();
+            let json_obj: serde_json::Map<String, JsonValue> = obj
+                .iter()
+                .filter(|(_, v)| !matches!(v, Variant::Undefined))
+                .map(|(k, v)| (k.clone(), variant_to_json_value(v)))
+                .collect();
             JsonValue::Object(json_obj)
         }
         Variant::Date(d) => {
