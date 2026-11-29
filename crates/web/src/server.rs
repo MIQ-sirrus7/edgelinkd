@@ -27,7 +27,9 @@ impl WebServer {
                 Arc::new(RedSystemSettings::default())
             }
         };
+        let user_dir = cfg.get_string("user_dir").or_else(|_| cfg.get_string("home_dir")).ok().map(PathBuf::from);
         let web_state = Arc::new(WebState {
+            user_settings: crate::handlers::user_settings::UserSettings::new(user_dir),
             red_settings: args,
             registry: tokio::sync::RwLock::new(None),
             comms: crate::handlers::CommsManager::new(),

@@ -7,6 +7,7 @@ pub mod locales;
 pub mod nodes;
 pub mod settings;
 pub mod static_resources;
+pub(crate) mod user_settings;
 pub mod web_state;
 
 pub use about::*;

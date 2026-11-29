@@ -14,27 +14,26 @@ use std::sync::Arc;
 // settings/user_settings/locale/icons related handlers
 // ...existing code...
 
-/// Get user settings
-pub async fn get_user_settings(Extension(_state): Extension<Arc<WebState>>) -> Result<Json<Value>, StatusCode> {
-    let settings = serde_json::json!({
-        "user": "default",
-        "theme": "default",
-        "language": "en-US"
-    });
-
-    Ok(Json(settings))
+/// Get the preferences for this editor's anonymous user.
+pub async fn get_user_settings(Extension(state): Extension<Arc<WebState>>) -> Result<Json<Value>, StatusCode> {
+    state.user_settings.get().await.map(|settings| Json(Value::Object(settings))).map_err(settings_error)
 }
 
-/// Update user settings
 pub async fn update_user_settings(
-    Extension(_state): Extension<Arc<WebState>>,
-    Json(payload): Json<Value>,
-) -> Result<Json<Value>, StatusCode> {
-    log::debug!("Updating user settings: {payload:?}");
-
-    // In actual implementation, this should save the settings
-    Ok(Json(payload))
+    Extension(state): Extension<Arc<WebState>>,
+    Json(mut changes): Json<serde_json::Map<String, Value>>,
+) -> Result<StatusCode, StatusCode> {
+    // Node-RED handles telemetry as a runtime setting, outside the user preferences.
+    changes.remove("telemetryEnabled");
+    state.user_settings.update(changes).await.map_err(settings_error)?;
+    Ok(StatusCode::NO_CONTENT)
 }
+
+fn settings_error(error: std::io::Error) -> StatusCode {
+    log::error!("Failed to access editor preferences: {error}");
+    StatusCode::INTERNAL_SERVER_ERROR
+}
+
 /// Get system settings
 pub async fn get_settings(Extension(state): Extension<Arc<WebState>>) -> Result<Json<RedSystemSettings>, StatusCode> {
     let settings = state.red_settings.as_ref();
