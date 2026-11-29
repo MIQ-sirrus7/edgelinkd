@@ -87,6 +87,8 @@ default = "memory"
 memory = { provider = "memory" }
 
 [runtime.flow]
+# Per exec node. When all slots are occupied, new commands raise a Catch error. Zero disables the limit.
+exec_max_concurrency = 0
 node_msg_queue_capacity = 16
 # How many messages a node may keep buffered while working on a message sequence; 0 means no limit.
 # This is the equivalent of Node-RED's `nodeMessageBufferMaxLength` settings.js property.

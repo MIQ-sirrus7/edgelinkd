@@ -29,6 +29,10 @@ pub type NodeCandidates = SmallVec<[(usize, Arc<dyn FlowNodeBehavior>); 8]>;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct FlowSettings {
+    /// Maximum concurrent commands per exec node. Zero leaves concurrency unrestricted.
+    #[serde(default)]
+    pub exec_max_concurrency: usize,
+
     #[serde(default = "default_node_msg_queue_capacity")]
     pub node_msg_queue_capacity: usize,
 
@@ -64,6 +68,10 @@ impl FlowSettings {
             _ => Self::default(),
         };
 
+        anyhow::ensure!(
+            flow_settings.exec_max_concurrency <= tokio::sync::Semaphore::MAX_PERMITS,
+            "exec_max_concurrency exceeds the supported range"
+        );
         // `mpsc::channel(0)` panics, so a zero queue capacity cannot be honoured: reject the
         // configuration here instead of aborting a node task later.
         if flow_settings.node_msg_queue_capacity == 0 {
@@ -79,6 +87,7 @@ impl FlowSettings {
 impl Default for FlowSettings {
     fn default() -> Self {
         Self {
+            exec_max_concurrency: 0,
             node_msg_queue_capacity: default_node_msg_queue_capacity(),
             node_message_buffer_max_length: 0,
             tcp_msg_queue_size: default_tcp_msg_queue_size(),

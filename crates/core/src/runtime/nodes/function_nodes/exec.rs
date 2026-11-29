@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::AsyncReadExt;
 use tokio::process::{Child, Command};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Semaphore};
 use tokio_util::sync::CancellationToken;
 
 use crate::runtime::flow::Flow;
@@ -648,6 +648,16 @@ impl ExecNode {
         Ok(())
     }
 
+    async fn complete_input(&self, msg: MsgHandle, result: crate::Result<()>, cancel: CancellationToken) {
+        if let Err(err) = result
+            && let Some(flow) = self.flow()
+            && let Err(err) = flow.handle_error(self, &err.to_string(), Some(msg.clone()), None, cancel.clone()).await
+        {
+            log::error!("Failed to handle exec error: {err:?}");
+        }
+        self.notify_uow_completed(msg, cancel).await;
+    }
+
     /// Build a payload from a chunk of command output the way Node-RED does.
     ///
     /// Upstream keeps the exact bytes: `Buffer.from(stdout, "binary")` and only converts to a
@@ -724,6 +734,8 @@ impl FlowNodeBehavior for ExecNode {
     }
 
     async fn run(self: std::sync::Arc<Self>, stop_token: CancellationToken) {
+        let limit = self.flow().map_or(0, |flow| flow.settings().exec_max_concurrency);
+        let command_slots = (limit > 0).then(|| Arc::new(Semaphore::new(limit)));
         while !stop_token.is_cancelled() {
             let cancel = stop_token.clone();
 
@@ -743,21 +755,29 @@ impl FlowNodeBehavior for ExecNode {
                 }
             };
 
-            let node_arc = Arc::clone(&self);
-            let task_cancel = cancel.clone();
-            tokio::spawn(async move {
-                if let Err(err) = node_arc.handle_msg(msg.clone(), task_cancel.clone()).await
-                    && let Some(flow) = node_arc.flow()
-                {
-                    let error_message = err.to_string();
-                    if let Err(e) = flow
-                        .handle_error(node_arc.as_ref(), &error_message, Some(msg.clone()), None, task_cancel.clone())
-                        .await
-                    {
-                        log::error!("Failed to handle error: {e:?}");
+            // Admit commands before spawning a task; control messages need no slot.
+            let permit = if let Some(slots) = &command_slots {
+                if msg.read().await.get("kill").is_some() {
+                    let result = self.handle_msg(msg.clone(), cancel.clone()).await;
+                    self.complete_input(msg, result, cancel).await;
+                    continue;
+                }
+                match slots.clone().try_acquire_owned() {
+                    Ok(permit) => Some(permit),
+                    Err(_) => {
+                        let err = EdgelinkError::invalid_operation("Exec node is at its concurrent command limit");
+                        self.complete_input(msg, Err(err), cancel).await;
+                        continue;
                     }
                 }
-                node_arc.notify_uow_completed(msg, task_cancel).await;
+            } else {
+                None
+            };
+            let node = Arc::clone(&self);
+            tokio::spawn(async move {
+                let result = node.handle_msg(msg.clone(), cancel.clone()).await;
+                drop(permit);
+                node.complete_input(msg, result, cancel).await;
             });
         }
     }
