@@ -83,6 +83,8 @@ access for templates configured on the node. In a hardened build, `env` in a
 message-supplied template refers to `msg.env` if present. The `hardened` feature
 is opt-in even for `full` builds.
 
+- **HTTP In.** Each listener accepts up to 32 active requests. Request heads are limited to 16 KiB and reading has a 30-second deadline. The 5 MiB body limit for JSON and URL-encoded forms applies to all media types in hardened builds. Set `runtime.nodes.http_in.max_body_bytes` to change the body limit.
+
 **Supported platforms**:
 
 - `x86_64-pc-windows-msvc`
