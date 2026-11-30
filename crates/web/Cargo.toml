@@ -5,6 +5,8 @@ edition = "2024"
 build = "build.rs"
 
 [dependencies]
+cap-std = "4.0"
+cap-fs-ext = "4.0"
 inventory.workspace = true
 axum.workspace = true
 tower = { version = "0.4", features = ["util"] }
