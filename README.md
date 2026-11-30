@@ -83,6 +83,8 @@ access for templates configured on the node. In a hardened build, `env` in a
 message-supplied template refers to `msg.env` if present. The `hardened` feature
 is opt-in even for `full` builds.
 
+- **HTML.** The default limits are 1 MiB of input, 4 KiB of selector text, 100,000 DOM nodes, 10,000 matches, 4 MiB of extracted data and 1,000 multi-mode messages. Set `max_input_bytes`, `max_selector_bytes`, `max_dom_nodes`, `max_matches`, `max_extracted_bytes` or `max_output_messages` under `[runtime.nodes.html]` to choose different positive limits.
+
 **Supported platforms**:
 
 - `x86_64-pc-windows-msvc`
