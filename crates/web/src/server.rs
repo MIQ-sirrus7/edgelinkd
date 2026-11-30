@@ -121,6 +121,13 @@ impl WebServer {
         cancel_token: CancellationToken,
     ) -> edgelink_core::Result<tokio::task::JoinHandle<()>> {
         let router = self.router();
+        if cfg!(feature = "hardened") && !addr.ip().is_loopback() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "hardened builds require a loopback editor listener; use an authenticated reverse proxy for remote access",
+            )
+            .into());
+        }
         let listener = TcpListener::bind(&addr).await?;
         Ok(tokio::spawn(async move {
             let server = serve(listener, router);

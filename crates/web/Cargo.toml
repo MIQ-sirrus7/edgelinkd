@@ -4,6 +4,9 @@ version.workspace = true
 edition = "2024"
 build = "build.rs"
 
+[features]
+hardened = []
+
 [dependencies]
 inventory.workspace = true
 axum.workspace = true

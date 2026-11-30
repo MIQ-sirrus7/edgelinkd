@@ -83,6 +83,8 @@ access for templates configured on the node. In a hardened build, `env` in a
 message-supplied template refers to `msg.env` if present. The `hardened` feature
 is opt-in even for `full` builds.
 
+- **Editor.** The listener accepts loopback addresses only. A reverse proxy can authenticate remote users.
+
 **Supported platforms**:
 
 - `x86_64-pc-windows-msvc`
