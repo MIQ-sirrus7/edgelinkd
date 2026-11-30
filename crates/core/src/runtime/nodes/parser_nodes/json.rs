@@ -73,19 +73,24 @@ impl JsonNode {
         let mut msg_guard = msg.write().await;
 
         // Check if there's a schema in the message for validation
-        let schema_value = msg_guard
-            .get("schema")
-            .filter(|value| {
-                !matches!(value, Variant::Null | Variant::Bool(false))
-                    && !matches!(value, Variant::String(s) if s.is_empty())
-                    && !matches!(value, Variant::Number(n) if n.as_f64() == Some(0.0))
-            })
-            .cloned();
+        let schema_value = msg_guard.get("schema").filter(|value| {
+            !matches!(value, Variant::Null | Variant::Bool(false))
+                && !matches!(value, Variant::String(s) if s.is_empty())
+                && !matches!(value, Variant::Number(n) if n.as_f64() == Some(0.0))
+        });
+        #[cfg(feature = "hardened")]
+        if let Some(schema) = schema_value {
+            check_validation_input(schema, 256, 32 * 1024)?;
+            if let Some(instance) = msg_guard.get_nav(&self.config.property) {
+                check_validation_input(instance, 4096, 256 * 1024)?;
+            }
+        }
+        let schema_value = schema_value.map(variant_to_json_value);
         let validator = schema_value
             .as_ref()
             .map(|schema| {
-                let schema_json = variant_to_json_value(schema);
-                check_schema_scope(&schema_json)?;
+                let schema_json = schema;
+                check_schema_scope(schema_json)?;
                 let draft = if schema_json
                     .get("$schema")
                     .and_then(JsonValue::as_str)
@@ -98,7 +103,7 @@ impl JsonNode {
                 jsonschema::options()
                     .with_draft(draft)
                     .should_validate_formats(true)
-                    .build(&variant_to_json_value(schema))
+                    .build(schema_json)
                     .map_err(|_| crate::EdgelinkError::InvalidOperation("json.errors.schema-error-compile".into()))
             })
             .transpose()?;
@@ -121,11 +126,20 @@ impl JsonNode {
                     })?,
                     _ => variant_to_json_value(&value),
                 };
+                #[cfg(feature = "hardened")]
+                if matches!(value, Variant::String(_) | Variant::Bytes(_)) {
+                    // A short JSON string can expand to thousands of small values.
+                    let mut remaining = 4096;
+                    if !parsed_instance_fits(&instance, 0, &mut remaining) {
+                        return Err(crate::EdgelinkError::invalid_operation(
+                            "Parsed JSON instance exceeds hardened limits",
+                        ));
+                    }
+                }
                 let errors: Vec<_> = validator
                     .iter_errors(&instance)
-                    .flat_map(|error| {
-                        schema_errors_to_ajv(&error, &variant_to_json_value(schema_value.as_ref().unwrap()), &instance)
-                    })
+                    .flat_map(|error| schema_errors_to_ajv(&error, schema_value.as_ref().unwrap(), &instance))
+                    .take(if cfg!(feature = "hardened") { 64 } else { usize::MAX })
                     .collect();
                 if !errors.is_empty() {
                     if matches!(value, Variant::String(_)) && self.config.action != JsonAction::Stringify {
@@ -317,8 +331,93 @@ impl JsonNode {
 }
 
 /// Local Draft 6/7 schemas fit the embedded runtime; external resolution does not.
+#[cfg(feature = "hardened")]
+fn parsed_instance_fits(value: &JsonValue, depth: usize, remaining: &mut usize) -> bool {
+    if *remaining == 0 || depth > 32 {
+        return false;
+    }
+    *remaining -= 1;
+    match value {
+        JsonValue::Array(items) => items.iter().all(|child| parsed_instance_fits(child, depth + 1, remaining)),
+        JsonValue::Object(items) => items.values().all(|child| parsed_instance_fits(child, depth + 1, remaining)),
+        _ => true,
+    }
+}
+
+#[cfg(feature = "hardened")]
+fn check_validation_input(value: &Variant, max_nodes: usize, max_bytes: usize) -> crate::Result<()> {
+    fn visit(value: &Variant, depth: usize, nodes: &mut usize, bytes: &mut usize) -> Option<()> {
+        if depth > 32 {
+            return None;
+        }
+        *nodes = nodes.checked_sub(1)?;
+        match value {
+            Variant::String(s) => *bytes = bytes.checked_sub(s.len())?,
+            Variant::Bytes(b) => *bytes = bytes.checked_sub(b.len())?,
+            Variant::Regexp(r) => *bytes = bytes.checked_sub(r.as_str().len())?,
+            Variant::Array(items) => {
+                for item in items {
+                    visit(item, depth + 1, nodes, bytes)?;
+                }
+            }
+            Variant::Object(fields) => {
+                for (key, child) in fields {
+                    *bytes = bytes.checked_sub(key.len())?;
+                    visit(child, depth + 1, nodes, bytes)?;
+                }
+            }
+            _ => {}
+        }
+        Some(())
+    }
+    let (mut nodes, mut bytes) = (max_nodes, max_bytes);
+    visit(value, 0, &mut nodes, &mut bytes)
+        .ok_or_else(|| crate::EdgelinkError::invalid_operation("JSON validation input exceeds hardened limits"))
+}
+
 fn check_schema_scope(schema: &JsonValue) -> Result<(), crate::EdgelinkError> {
     if let JsonValue::Object(properties) = schema {
+        // These keywords perform local structural checks. References, regexes and branching
+        // applicators can multiply work even in a short, shallow schema.
+        #[cfg(feature = "hardened")]
+        for keyword in properties.keys() {
+            // The validator ignores application annotations in these drafts.
+            if keyword.starts_with("x-") {
+                continue;
+            }
+            if !matches!(
+                keyword.as_str(),
+                "$schema"
+                    | "$comment"
+                    | "title"
+                    | "description"
+                    | "default"
+                    | "examples"
+                    | "type"
+                    | "properties"
+                    | "required"
+                    | "items"
+                    | "additionalItems"
+                    | "additionalProperties"
+                    | "minItems"
+                    | "maxItems"
+                    | "minProperties"
+                    | "maxProperties"
+                    | "minLength"
+                    | "maxLength"
+                    | "minimum"
+                    | "maximum"
+                    | "exclusiveMinimum"
+                    | "exclusiveMaximum"
+                    | "multipleOf"
+                    | "enum"
+                    | "const"
+            ) {
+                return Err(crate::EdgelinkError::NotSupported(format!(
+                    "JSON schema keyword in hardened builds: {keyword}"
+                )));
+            }
+        }
         if let Some(JsonValue::String(uri)) = properties.get("$schema")
             && !matches!(
                 uri.trim_end_matches('#'),
@@ -742,5 +841,21 @@ mod tests {
         let two = one.get("two").expect("should have two");
         let two_obj = two.as_object().expect("two should be object");
         assert_eq!(two_obj.get("foo").unwrap().as_i64().unwrap(), 123);
+    }
+}
+
+#[cfg(all(test, feature = "hardened"))]
+mod hardened_schema_tests {
+    use super::*;
+
+    #[test]
+    fn bounded_structural_schemas_allow_property_names_that_match_keywords() {
+        assert!(check_schema_scope(&serde_json::json!({"properties":{"pattern":{"type":"string"}}})).is_ok());
+        assert!(check_schema_scope(&serde_json::json!({"x-annotation":{"$ref":"literal"}})).is_ok());
+        assert!(check_schema_scope(&serde_json::json!({"items":{"pattern":"abc"}})).is_err());
+        let value = Variant::Array(vec![Variant::Bool(true); 2]);
+        assert!(check_validation_input(&value, 3, 0).is_ok());
+        assert!(check_validation_input(&value, 2, 0).is_err());
+        assert!(!parsed_instance_fits(&serde_json::json!([1, 2]), 0, &mut 2));
     }
 }

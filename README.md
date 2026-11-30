@@ -83,6 +83,8 @@ access for templates configured on the node. In a hardened build, `env` in a
 message-supplied template refers to `msg.env` if present. The `hardened` feature
 is opt-in even for `full` builds.
 
+- **JSON.** Message schemas support bounded structural checks such as `type`, `properties`, `required` and `items`. References, regular expressions and combinators produce a node error. Schema input is limited to 256 values and 32 KiB of text or binary data. Instances have a budget of 4,096 values and 256 KiB. Both have a depth limit of 32, and validation returns at most 64 diagnostics.
+
 **Supported platforms**:
 
 - `x86_64-pc-windows-msvc`
