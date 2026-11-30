@@ -341,10 +341,20 @@ class TestHttpRequestNode:
                     await _stop_http_server(server)
 
         @pytest.mark.asyncio
-        @pytest.mark.skip(reason='per-message redirect control is out of scope for the embedded runtime')
         @pytest.mark.it('should prevent following redirect when msg.followRedirects is false')
         async def test_0028(self):
-            pass
+            server, port, requests = await _start_http_server()
+            try:
+                url = f"http://127.0.0.1:{port}/redirect"
+                msgs = await _run(node={"url": url}, msgs=[{"followRedirects": False}])
+                assert msgs[0]["statusCode"] == 302
+                assert msgs[0]["responseUrl"] == url
+                assert len(requests) == 1
+                msgs = await _run(node={"url": url, "followRedirects": False}, msgs=[{"followRedirects": True}])
+                assert msgs[0]["statusCode"] == 302
+                assert len(requests) == 2
+            finally:
+                await _stop_http_server(server)
 
         @pytest.mark.asyncio
         @pytest.mark.skip(reason='timeout error timing is not deterministic in the pytest bridge')

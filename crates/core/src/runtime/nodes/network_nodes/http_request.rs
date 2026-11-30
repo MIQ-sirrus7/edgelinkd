@@ -331,12 +331,20 @@ impl HttpRequestNode {
             }
         }
 
+        let follow_redirects = self.config.follow_redirects.unwrap_or(true)
+            && msg_guard.get("followRedirects").is_none_or(|v| match v {
+                Variant::Null => false,
+                Variant::Bool(value) => *value,
+                Variant::String(value) => !value.is_empty(),
+                Variant::Number(value) => value.as_f64().is_some_and(|n| n != 0.0),
+                _ => true,
+            });
         drop(msg_guard); // Release the read lock
 
         // Make the HTTP request
         log::debug!("HTTP request: {} {}", method.as_str(), final_url);
 
-        match self.make_http_request(method, &final_url, headers, body, timeout).await {
+        match self.make_http_request(method, &final_url, headers, body, timeout, follow_redirects).await {
             Ok(response) => {
                 self.send_response(msg, response).await?;
             }
@@ -623,9 +631,12 @@ impl HttpRequestNode {
         headers: HashMap<String, String>,
         body: Option<Vec<u8>>,
         timeout: Duration,
+        follow_redirects: bool,
     ) -> Result<HttpRequestResponse, Box<dyn std::error::Error + Send + Sync>> {
         // Create HTTP client
-        let client = reqwest::Client::builder().timeout(timeout).build()?;
+        let policy =
+            if follow_redirects { reqwest::redirect::Policy::default() } else { reqwest::redirect::Policy::none() };
+        let client = reqwest::Client::builder().timeout(timeout).redirect(policy).build()?;
 
         // Build request
         let mut request_builder = match method {
