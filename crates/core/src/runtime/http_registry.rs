@@ -1,17 +1,17 @@
-use std::collections::HashMap;
+use axum::http::HeaderMap;
 use tokio::sync::oneshot;
 
 /// HTTP Response for sending back to HTTP In nodes
 #[derive(Debug, Clone)]
 pub struct HttpResponse {
     pub status_code: u16,
-    pub headers: HashMap<String, String>,
+    pub headers: HeaderMap,
     pub body: Vec<u8>,
 }
 
 impl Default for HttpResponse {
     fn default() -> Self {
-        Self { status_code: 200, headers: HashMap::new(), body: Vec::new() }
+        Self { status_code: 200, headers: HeaderMap::new(), body: Vec::new() }
     }
 }
 

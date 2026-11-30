@@ -1,9 +1,12 @@
-use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_util::sync::CancellationToken;
 
+use axum::http::{
+    HeaderMap,
+    header::{CONTENT_LENGTH, TRANSFER_ENCODING},
+};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
@@ -383,7 +386,7 @@ impl HttpInNode {
                         // The response capability was closed before replying.
                         HttpResponse {
                             status_code: 503,
-                            headers: HashMap::new(),
+                            headers: HeaderMap::new(),
                             body: b"Service Unavailable".to_vec(),
                         }
                     }
@@ -394,7 +397,7 @@ impl HttpInNode {
                 log::warn!("HTTP in: Response timeout for {msg_id}");
                 HttpResponse {
                     status_code: 504,
-                    headers: HashMap::new(),
+                    headers: HeaderMap::new(),
                     body: b"Gateway Timeout".to_vec(),
                 }
             }
@@ -429,22 +432,10 @@ impl HttpInNode {
     }
 
     async fn send_http_response(&self, stream: &mut TcpStream, response: HttpResponse) {
-        let mut response_text =
-            format!("HTTP/1.1 {} {}\r\n", response.status_code, self.status_text(response.status_code));
-
-        // Add headers
-        for (key, value) in &response.headers {
-            response_text.push_str(&format!("{key}: {value}\r\n"));
-        }
-
-        // Add content length
-        response_text.push_str(&format!("Content-Length: {}\r\n", response.body.len()));
-
-        // End headers
-        response_text.push_str("\r\n");
+        let response_head = Self::serialize_http_response_head(&response);
 
         // Send response headers
-        if let Err(e) = stream.write_all(response_text.as_bytes()).await {
+        if let Err(e) = stream.write_all(&response_head).await {
             log::error!("HTTP in: Failed to send response headers: {e}");
             return;
         }
@@ -459,7 +450,32 @@ impl HttpInNode {
         let _ = stream.flush().await;
     }
 
-    fn status_text(&self, code: u16) -> &'static str {
+    fn serialize_http_response_head(response: &HttpResponse) -> Vec<u8> {
+        let mut response_head =
+            format!("HTTP/1.1 {} {}\r\n", response.status_code, Self::status_text(response.status_code)).into_bytes();
+
+        // The server owns response framing, even if another internal caller constructs a response directly.
+        for key in response.headers.keys() {
+            if key == &CONTENT_LENGTH || key == &TRANSFER_ENCODING {
+                continue;
+            }
+            for value in response.headers.get_all(key).iter() {
+                response_head.extend_from_slice(key.as_str().as_bytes());
+                response_head.extend_from_slice(b": ");
+                response_head.extend_from_slice(value.as_bytes());
+                response_head.extend_from_slice(b"\r\n");
+            }
+        }
+
+        // Add content length
+        response_head.extend_from_slice(format!("Content-Length: {}\r\n", response.body.len()).as_bytes());
+
+        // End headers
+        response_head.extend_from_slice(b"\r\n");
+        response_head
+    }
+
+    fn status_text(code: u16) -> &'static str {
         match code {
             200 => "OK",
             201 => "Created",
@@ -475,6 +491,31 @@ impl HttpInNode {
             504 => "Gateway Timeout",
             _ => "Unknown",
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::{HeaderValue, header::SET_COOKIE};
+
+    #[test]
+    fn response_head_owns_framing_and_preserves_headers() {
+        let mut headers = HeaderMap::new();
+        headers.insert(CONTENT_LENGTH, HeaderValue::from_static("999"));
+        headers.insert(TRANSFER_ENCODING, HeaderValue::from_static("chunked"));
+        headers.insert("x-response", HeaderValue::from_static("allowed"));
+        headers.append(SET_COOKIE, HeaderValue::from_static("first=one"));
+        headers.append(SET_COOKIE, HeaderValue::from_static("second=two"));
+        let response = HttpResponse { status_code: 200, headers, body: b"body".to_vec() };
+
+        let response_head = String::from_utf8(HttpInNode::serialize_http_response_head(&response)).unwrap();
+        assert_eq!(response_head.matches("Content-Length:").count(), 1);
+        assert!(response_head.contains("Content-Length: 4\r\n"));
+        assert!(!response_head.to_ascii_lowercase().contains("transfer-encoding:"));
+        assert!(response_head.contains("x-response: allowed\r\n"));
+        assert_eq!(response_head.matches("set-cookie:").count(), 2);
+        assert!(response_head.ends_with("\r\n\r\n"));
     }
 }
 
