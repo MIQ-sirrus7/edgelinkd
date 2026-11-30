@@ -1,8 +1,9 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Semaphore};
 use tokio_util::sync::CancellationToken;
 
 use serde::Deserialize;
@@ -10,6 +11,10 @@ use serde::Deserialize;
 use crate::runtime::flow::Flow;
 use crate::runtime::nodes::*;
 use edgelink_macro::*;
+
+const MAX_TCP_CONNECTIONS: usize = 32;
+const MAX_TCP_FRAME_BYTES: usize = 64 * 1024;
+const TCP_SINGLE_FRAME_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
 enum DataType {
@@ -145,6 +150,9 @@ impl TcpInNode {
         let (read, mut write) = stream.into_split();
         let mut reader = BufReader::new(read);
         let mut buffer = Vec::new();
+        let single_frame_deadline = (cfg!(feature = "hardened") && matches!(self.config.datamode, DataMode::Single))
+            .then(|| tokio::time::Instant::now() + TCP_SINGLE_FRAME_TIMEOUT);
+        let mut emit_final_buffer = false;
         let writer_cancel = cancel.clone();
         let writer = tokio::spawn(async move {
             loop {
@@ -166,7 +174,7 @@ impl TcpInNode {
                     log::debug!("TCP in: Connection handler cancelled");
                     break;
                 }
-                result = self.read_data(&mut reader, &mut buffer) => {
+                result = self.read_data_with_deadline(&mut reader, &mut buffer, single_frame_deadline) => {
                     match result {
                         Ok(Some(data)) => {
                             if !data.is_empty() {
@@ -180,6 +188,7 @@ impl TcpInNode {
                         Ok(None) => {
                             // Connection closed normally
                             log::info!("TCP in: Connection from {remote_addr} closed");
+                            emit_final_buffer = true;
                             break;
                         }
                         Err(e) => {
@@ -192,13 +201,28 @@ impl TcpInNode {
         }
 
         // Send any remaining buffer data if in single mode
-        if matches!(self.config.datamode, DataMode::Single) && !buffer.is_empty() {
+        if emit_final_buffer && matches!(self.config.datamode, DataMode::Single) && !buffer.is_empty() {
             let msg = self.create_message(&buffer, remote_addr, session_id.clone()).await;
             if let Err(e) = self.fan_out_one(Envelope { port: 0, msg }, stop_token).await {
                 log::error!("TCP in: Failed to send final message: {e}");
             }
         }
         writer.abort();
+    }
+
+    async fn read_data_with_deadline(
+        &self,
+        reader: &mut BufReader<tokio::net::tcp::OwnedReadHalf>,
+        buffer: &mut Vec<u8>,
+        deadline: Option<tokio::time::Instant>,
+    ) -> Result<Option<Vec<u8>>, std::io::Error> {
+        if let Some(deadline) = deadline {
+            tokio::time::timeout_at(deadline, self.read_data(reader, buffer))
+                .await
+                .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "TCP single frame read timed out"))?
+        } else {
+            self.read_data(reader, buffer).await
+        }
     }
 
     async fn read_data(
@@ -229,6 +253,12 @@ impl TcpInNode {
                             return if buffer.is_empty() { Ok(None) } else { Ok(Some(std::mem::take(buffer))) };
                         }
                         let had_pending = !buffer.is_empty();
+                        if cfg!(feature = "hardened") && buffer.len().saturating_add(bytes_read) > MAX_TCP_FRAME_BYTES {
+                            return Err(std::io::Error::new(
+                                std::io::ErrorKind::InvalidData,
+                                "TCP frame exceeds maximum size",
+                            ));
+                        }
                         buffer.extend_from_slice(&temp_buf[..bytes_read]);
                         if !had_pending && !buffer.windows(delimiter.len()).any(|part| part == delimiter) {
                             return Ok(Some(std::mem::take(buffer)));
@@ -253,6 +283,12 @@ impl TcpInNode {
                     return Ok(None); // EOF
                 }
 
+                if cfg!(feature = "hardened") && buffer.len().saturating_add(bytes_read) > MAX_TCP_FRAME_BYTES {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "TCP single frame exceeds maximum size",
+                    ));
+                }
                 buffer.extend_from_slice(&temp_buf[..bytes_read]);
                 // Continue reading without returning data yet
                 Ok(Some(Vec::new())) // Return empty to continue accumulating
@@ -279,6 +315,7 @@ impl FlowNodeBehavior for TcpInNode {
                     log::info!("TCP in: Server listening on {actual_addr}");
 
                     let connection_counter = Arc::new(Mutex::new(0u64));
+                    let connection_limit = Arc::new(Semaphore::new(MAX_TCP_CONNECTIONS));
 
                     loop {
                         tokio::select! {
@@ -289,6 +326,10 @@ impl FlowNodeBehavior for TcpInNode {
                             accept_result = listener.accept() => {
                                 match accept_result {
                                     Ok((stream, _remote_addr)) => {
+                                        let connection_permit = if cfg!(feature = "hardened") {
+                                            let Ok(slot) = connection_limit.clone().try_acquire_owned() else { continue };
+                                            Some(slot)
+                                        } else { None };
                                         let mut counter = connection_counter.lock().await;
                                         *counter += 1;
                                         let session_id = format!("tcp_server_{}_{}", actual_addr.port(), *counter);
@@ -298,6 +339,7 @@ impl FlowNodeBehavior for TcpInNode {
                                         let stop_token_clone = stop_token.clone();
 
                                         tokio::spawn(async move {
+                                            let _connection_permit = connection_permit;
                                             self_clone.handle_connection(stream, session_id, stop_token_clone).await;
                                         });
                                     }

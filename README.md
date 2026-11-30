@@ -83,6 +83,8 @@ access for templates configured on the node. In a hardened build, `env` in a
 message-supplied template refers to `msg.env` if present. The `hardened` feature
 is opt-in even for `full` builds.
 
+- **TCP In and TCP Out.** Each server accepts up to 32 peers. TCP In bounds buffered frames at 64 KiB and single-frame assembly at 30 seconds. TCP Out limits writes to 30 seconds and closes server connections after five minutes of inactivity.
+
 **Supported platforms**:
 
 - `x86_64-pc-windows-msvc`

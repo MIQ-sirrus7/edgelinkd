@@ -1,8 +1,11 @@
 use std::collections::HashMap;
+use std::io;
 use std::sync::Arc;
-use tokio::io::AsyncWriteExt;
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, watch};
 use tokio_util::sync::CancellationToken;
 
 use serde::Deserialize;
@@ -10,6 +13,56 @@ use serde::Deserialize;
 use crate::runtime::flow::Flow;
 use crate::runtime::nodes::*;
 use edgelink_macro::*;
+
+const MAX_TCP_SERVER_CONNECTIONS: usize = 32;
+const TCP_WRITE_TIMEOUT: Duration = Duration::from_secs(30);
+const TCP_SERVER_IDLE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+
+#[derive(Debug)]
+struct TcpConnection {
+    writer: Mutex<OwnedWriteHalf>,
+    activity: Option<watch::Sender<()>>,
+}
+
+impl TcpConnection {
+    fn client(stream: TcpStream) -> Arc<Self> {
+        let (_reader, writer) = stream.into_split();
+        Arc::new(Self { writer: Mutex::new(writer), activity: None })
+    }
+
+    fn server(stream: TcpStream) -> (Arc<Self>, OwnedReadHalf, watch::Receiver<()>) {
+        let (reader, writer) = stream.into_split();
+        let (activity, activity_rx) = watch::channel(());
+        (Arc::new(Self { writer: Mutex::new(writer), activity: Some(activity) }), reader, activity_rx)
+    }
+
+    async fn write(&self, data: &[u8], close: bool) -> io::Result<()> {
+        if let Some(activity) = &self.activity {
+            let _ = activity.send(());
+        }
+        let mut writer = self.writer.lock().await;
+        let write = async {
+            writer.write_all(data).await?;
+            writer.flush().await?;
+            if close {
+                writer.shutdown().await?;
+            }
+            Ok::<(), io::Error>(())
+        };
+        if cfg!(feature = "hardened") {
+            tokio::time::timeout(TCP_WRITE_TIMEOUT, write)
+                .await
+                .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "TCP write timed out"))??;
+        } else {
+            write.await?;
+        }
+
+        if let Some(activity) = &self.activity {
+            let _ = activity.send(());
+        }
+        Ok(())
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
 enum TcpOutMode {
@@ -27,7 +80,7 @@ enum TcpOutMode {
 struct TcpOutNode {
     base: BaseFlowNodeState,
     config: TcpOutNodeConfig,
-    connections: Arc<Mutex<HashMap<String, Arc<Mutex<TcpStream>>>>>,
+    connections: Arc<Mutex<HashMap<String, Arc<TcpConnection>>>>,
 }
 
 impl TcpOutNode {
@@ -66,6 +119,46 @@ struct TcpOutNodeConfig {
 }
 
 impl TcpOutNode {
+    async fn monitor_server_connection(
+        connections: Arc<Mutex<HashMap<String, Arc<TcpConnection>>>>,
+        connection_id: String,
+        mut reader: OwnedReadHalf,
+        mut activity: watch::Receiver<()>,
+        stop_token: CancellationToken,
+    ) {
+        let idle_timeout = tokio::time::sleep(TCP_SERVER_IDLE_TIMEOUT);
+        tokio::pin!(idle_timeout);
+        let mut discard = [0u8; 1024];
+
+        loop {
+            tokio::select! {
+                _ = stop_token.cancelled() => break,
+                result = reader.read(&mut discard) => {
+                    match result {
+                        Ok(0) => break,
+                        Ok(_) => idle_timeout.as_mut().reset(tokio::time::Instant::now() + TCP_SERVER_IDLE_TIMEOUT),
+                        Err(error) => {
+                            log::debug!("TCP out: Connection {connection_id} closed while monitoring: {error}");
+                            break;
+                        }
+                    }
+                }
+                changed = activity.changed() => {
+                    if changed.is_err() {
+                        break;
+                    }
+                    idle_timeout.as_mut().reset(tokio::time::Instant::now() + TCP_SERVER_IDLE_TIMEOUT);
+                }
+                _ = &mut idle_timeout, if cfg!(feature = "hardened") => {
+                    log::info!("TCP out: Closing idle connection {connection_id}");
+                    break;
+                }
+            }
+        }
+
+        connections.lock().await.remove(&connection_id);
+    }
+
     async fn get_payload_bytes(&self, payload: &Variant) -> crate::Result<Vec<u8>> {
         match payload {
             Variant::String(s) => {
@@ -145,10 +238,10 @@ impl TcpOutNode {
             } else {
                 match TcpStream::connect(&remote_addr).await {
                     Ok(new_stream) => {
-                        let stream_arc = Arc::new(Mutex::new(new_stream));
-                        connections.insert(connection_key.clone(), stream_arc.clone());
+                        let connection = TcpConnection::client(new_stream);
+                        connections.insert(connection_key.clone(), connection.clone());
                         log::info!("TCP out: Connected to {remote_addr}");
-                        stream_arc
+                        connection
                     }
                     Err(e) => {
                         return Err(crate::EdgelinkError::InvalidOperation(format!(
@@ -161,26 +254,14 @@ impl TcpOutNode {
         };
 
         // Send data
-        {
-            let mut stream = stream.lock().await;
-            if let Err(e) = stream.write_all(&data).await {
-                // Remove failed connection
-                let mut connections = self.connections.lock().await;
-                connections.remove(&connection_key);
-                return Err(crate::EdgelinkError::InvalidOperation(format!("Failed to send data: {e}")).into());
-            }
-
-            if let Err(e) = stream.flush().await {
-                log::warn!("TCP out: Failed to flush: {e}");
-            }
-
-            if self.config.doend {
-                if let Err(e) = stream.shutdown().await {
-                    log::warn!("TCP out: Failed to shutdown: {e}");
-                }
-                let mut connections = self.connections.lock().await;
-                connections.remove(&connection_key);
-            }
+        if let Err(error) = stream.write(&data, self.config.doend).await {
+            let mut connections = self.connections.lock().await;
+            connections.remove(&connection_key);
+            return Err(crate::EdgelinkError::InvalidOperation(format!("Failed to send data: {error}")).into());
+        }
+        if self.config.doend {
+            let mut connections = self.connections.lock().await;
+            connections.remove(&connection_key);
         }
 
         Ok(())
@@ -256,13 +337,10 @@ impl TcpOutNode {
         };
 
         if let Some(stream) = stream {
-            let mut stream = stream.lock().await;
-            if let Err(e) = stream.write_all(&data).await {
-                log::error!("TCP out: Failed to send reply: {e}");
+            if let Err(error) = stream.write(&data, false).await {
+                log::error!("TCP out: Failed to send reply: {error}");
                 let mut connections = self.connections.lock().await;
                 connections.remove(&session_id);
-            } else if let Err(e) = stream.flush().await {
-                log::warn!("TCP out: Failed to flush reply: {e}");
             }
         } else {
             log::warn!("TCP out: Connection {session_id} not found for reply");
@@ -291,17 +369,11 @@ impl TcpOutNode {
         let mut failed_connections = Vec::new();
 
         for (connection_id, stream) in connections {
-            let mut stream = stream.lock().await;
-            if let Err(e) = stream.write_all(&data).await {
-                log::warn!("TCP out: Failed to send to connection {connection_id}: {e}");
+            if let Err(error) = stream.write(&data, self.config.doend).await {
+                log::warn!("TCP out: Failed to send to connection {connection_id}: {error}");
                 failed_connections.push(connection_id);
             } else if self.config.doend {
-                if let Err(e) = stream.shutdown().await {
-                    log::warn!("TCP out: Failed to shutdown connection {connection_id}: {e}");
-                }
                 failed_connections.push(connection_id);
-            } else if let Err(e) = stream.flush().await {
-                log::warn!("TCP out: Failed to flush connection {connection_id}: {e}");
             }
         }
 
@@ -351,15 +423,34 @@ impl FlowNodeBehavior for TcpOutNode {
                                         accept_result = listener.accept() => {
                                             match accept_result {
                                                 Ok((stream, remote_addr)) => {
+                                                    let at_capacity = cfg!(feature = "hardened") && self_clone.connections.lock().await.len()
+                                                        >= MAX_TCP_SERVER_CONNECTIONS;
+                                                    if at_capacity {
+                                                        continue;
+                                                    }
+
                                                     let mut counter = connection_counter.lock().await;
                                                     *counter += 1;
-                                                    let session_id = format!("tcp_out_server_{}_{}", actual_addr.port(), *counter);
+                                                    let session_id =
+                                                        format!("tcp_out_server_{}_{}", actual_addr.port(), *counter);
                                                     drop(counter);
 
-                                                    log::info!("TCP out: New connection from {remote_addr} ({session_id})");
+                                                    log::info!(
+                                                        "TCP out: New connection from {remote_addr} ({session_id})"
+                                                    );
 
+                                                    let (connection, reader, activity) = TcpConnection::server(stream);
                                                     let mut connections = self_clone.connections.lock().await;
-                                                    connections.insert(session_id, Arc::new(Mutex::new(stream)));
+                                                    connections.insert(session_id.clone(), connection);
+                                                    drop(connections);
+
+                                                    tokio::spawn(Self::monitor_server_connection(
+                                                        self_clone.connections.clone(),
+                                                        session_id,
+                                                        reader,
+                                                        activity,
+                                                        stop_token_clone.clone(),
+                                                    ));
                                                 }
                                                 Err(e) => {
                                                     log::error!("TCP out: Failed to accept connection: {e}");
