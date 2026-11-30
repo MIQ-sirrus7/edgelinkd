@@ -83,6 +83,8 @@ access for templates configured on the node. In a hardened build, `env` in a
 message-supplied template refers to `msg.env` if present. The `hardened` feature
 is opt-in even for `full` builds.
 
+- **Watch.** Each watcher queues up to 256 events. When the queue fills, it drops incoming events and logs one warning until it can queue another event.
+
 **Supported platforms**:
 
 - `x86_64-pc-windows-msvc`

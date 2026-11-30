@@ -30,7 +30,10 @@ struct FileEvent {
 #[derive(Debug, Default)]
 struct WatchNodeState {
     watcher: Option<notify::RecommendedWatcher>,
+    #[cfg(not(feature = "hardened"))]
     event_rx: Option<mpsc::UnboundedReceiver<FileEvent>>,
+    #[cfg(feature = "hardened")]
+    event_rx: Option<mpsc::Receiver<FileEvent>>,
 }
 
 #[derive(Debug)]
@@ -65,13 +68,28 @@ impl WatchNode {
             return Err(crate::EdgelinkError::invalid_operation("No files specified for watch node"));
         }
 
+        #[cfg(not(feature = "hardened"))]
         let (event_tx, event_rx) = mpsc::unbounded_channel();
+        #[cfg(feature = "hardened")]
+        let (event_tx, event_rx) = mpsc::channel(256);
+        #[cfg(feature = "hardened")]
+        let mut overflow_reported = false;
 
         let mut watcher = notify::recommended_watcher(move |res: NotifyResult<Event>| match res {
             Ok(event) => {
                 let file_event = Self::process_notify_event(event);
                 if let Some(fe) = file_event {
+                    #[cfg(not(feature = "hardened"))]
                     let _ = event_tx.send(fe);
+                    #[cfg(feature = "hardened")]
+                    match event_tx.try_send(fe) {
+                        Ok(()) => overflow_reported = false,
+                        Err(mpsc::error::TrySendError::Full(_)) if !overflow_reported => {
+                            log::warn!("Watch event queue full; dropping new events until space is available");
+                            overflow_reported = true;
+                        }
+                        Err(_) => {}
+                    }
                 }
             }
             Err(e) => {
