@@ -660,9 +660,34 @@ impl HttpRequestNode {
             .collect();
 
         let response_url = response.url().to_string();
-        let body_bytes = response.bytes().await?;
+        #[cfg(feature = "hardened")]
+        let body = {
+            const MAX_BYTES: usize = 5 * 1024 * 1024;
+            let mut response = response;
+            if response.content_length().is_some_and(|len| len > MAX_BYTES as u64) {
+                return Err("HTTP response exceeds the hardened 5 MiB limit".into());
+            }
+            let mut body = Vec::new();
+            while let Some(chunk) = response.chunk().await? {
+                if chunk.len() > MAX_BYTES - body.len() {
+                    return Err("HTTP response exceeds the hardened 5 MiB limit".into());
+                }
+                body.extend_from_slice(&chunk);
+            }
+            body
+        };
+        #[cfg(not(feature = "hardened"))]
+        let body = response.bytes().await?.to_vec();
 
-        Ok(HttpRequestResponse { status_code, headers: response_headers, url: response_url, body: body_bytes.to_vec() })
+        Ok(HttpRequestResponse { status_code, headers: response_headers, url: response_url, body })
+    }
+
+    fn binary_response(body: Vec<u8>) -> Variant {
+        if cfg!(feature = "hardened") {
+            Variant::Bytes(body)
+        } else {
+            Variant::Array(body.into_iter().map(|byte| Variant::Number(byte.into())).collect())
+        }
     }
 
     async fn send_response(&self, msg: MsgHandle, response: HttpRequestResponse) -> crate::Result<()> {
@@ -682,31 +707,18 @@ impl HttpRequestNode {
 
         // Process response body based on return type
         let payload = match self.config.ret {
-            ReturnType::Bin => {
-                // Return as buffer (array of bytes)
-                let bytes: Vec<Variant> =
-                    response.body.iter().map(|&b| Variant::Number(serde_json::Number::from(b))).collect();
-                Variant::Array(bytes)
-            }
-            ReturnType::Txt => {
-                // Return as string
-                match String::from_utf8(response.body.clone()) {
-                    Ok(text) => Variant::String(text),
-                    Err(_) => {
-                        // If not valid UTF-8, return as buffer
-                        let bytes: Vec<Variant> =
-                            response.body.iter().map(|&b| Variant::Number(serde_json::Number::from(b))).collect();
-                        Variant::Array(bytes)
-                    }
-                }
-            }
+            ReturnType::Bin => Self::binary_response(response.body),
+            ReturnType::Txt => match String::from_utf8(response.body) {
+                Ok(text) => Variant::String(text),
+                Err(err) => Self::binary_response(err.into_bytes()),
+            },
             ReturnType::Obj => {
                 // Try to parse as JSON
                 if response.status_code == 204 {
                     // No content - return empty object
                     Variant::Object(std::collections::BTreeMap::new())
                 } else {
-                    match String::from_utf8(response.body.clone()) {
+                    match String::from_utf8(response.body) {
                         Ok(text) => match serde_json::from_str::<serde_json::Value>(&text) {
                             Ok(json_val) => Self::json_value_to_variant(json_val),
                             Err(_) => {
@@ -714,12 +726,7 @@ impl HttpRequestNode {
                                 Variant::String(text)
                             }
                         },
-                        Err(_) => {
-                            // Not valid UTF-8
-                            let bytes: Vec<Variant> =
-                                response.body.iter().map(|&b| Variant::Number(serde_json::Number::from(b))).collect();
-                            Variant::Array(bytes)
-                        }
+                        Err(err) => Self::binary_response(err.into_bytes()),
                     }
                 }
             }

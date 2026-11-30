@@ -83,6 +83,8 @@ access for templates configured on the node. In a hardened build, `env` in a
 message-supplied template refers to `msg.env` if present. The `hardened` feature
 is opt-in even for `full` builds.
 
+- **HTTP Request.** The maximum buffered response is 5 MiB, including responses without a declared length. Binary responses use a compact byte buffer.
+
 **Supported platforms**:
 
 - `x86_64-pc-windows-msvc`
