@@ -279,6 +279,58 @@ pub struct MqttBrokerMessage {
     pub v5_properties: Option<MqttBrokerPublishProperties>,
 }
 
+#[cfg(not(feature = "hardened"))]
+pub type MqttPublishSender = tokio::sync::mpsc::UnboundedSender<MqttBrokerMessage>;
+
+#[cfg(feature = "hardened")]
+#[derive(Debug, Clone)]
+pub struct MqttPublishSender {
+    channel: tokio::sync::mpsc::Sender<MqttBrokerMessage>,
+    overflow_reported: Arc<std::sync::atomic::AtomicBool>,
+}
+
+#[cfg(feature = "hardened")]
+impl MqttPublishSender {
+    pub fn channel() -> (Self, tokio::sync::mpsc::Receiver<MqttBrokerMessage>) {
+        let (channel, rx) = tokio::sync::mpsc::channel(16);
+        (Self { channel, overflow_reported: Arc::default() }, rx)
+    }
+
+    pub fn deliver(&self, msg: &MqttBrokerMessage) {
+        use std::sync::atomic::Ordering;
+        use tokio::sync::mpsc::error::TrySendError;
+        // Count owned allocations as well as payload bytes. Sixteen slots bound each queue to 4 MiB plus fixed overhead.
+        let permit = match self.channel.try_reserve() {
+            Ok(permit) => Some(permit),
+            Err(TrySendError::Closed(_)) => return,
+            Err(TrySendError::Full(_)) => None,
+        };
+        if let Some(permit) = permit {
+            let mut bytes = msg.topic.len().saturating_add(msg.payload.len());
+            if let Some(props) = &msg.v5_properties {
+                bytes = bytes
+                    .saturating_add(props.response_topic.as_ref().map_or(0, String::len))
+                    .saturating_add(props.correlation_data.as_ref().map_or(0, Vec::len))
+                    .saturating_add(props.content_type.as_ref().map_or(0, String::len))
+                    .saturating_add(
+                        props.user_properties.len().saturating_mul(std::mem::size_of::<(String, String)>()),
+                    );
+                for (key, value) in &props.user_properties {
+                    bytes = bytes.saturating_add(key.len()).saturating_add(value.len());
+                }
+            }
+            if bytes <= 256 * 1024 {
+                permit.send(msg.clone());
+                self.overflow_reported.store(false, Ordering::Relaxed);
+                return;
+            }
+        }
+        if !self.overflow_reported.swap(true, Ordering::Relaxed) {
+            log::warn!("MQTT In queue or message byte limit reached; dropping incoming publishes");
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct MqttBrokerPublishProperties {
     pub payload_format_indicator: Option<u8>,
@@ -319,11 +371,7 @@ pub trait GlobalNodeBehavior: Send + Sync + FlowsElement {
         None
     }
 
-    async fn mqtt_register_user(
-        &self,
-        _user_id: ElementId,
-        _sender: tokio::sync::mpsc::UnboundedSender<MqttBrokerMessage>,
-    ) -> crate::Result<()> {
+    async fn mqtt_register_user(&self, _user_id: ElementId, _sender: MqttPublishSender) -> crate::Result<()> {
         Err(crate::EdgelinkError::NotSupported("MQTT shared broker users are unavailable".to_owned()).into())
     }
 

@@ -83,6 +83,8 @@ access for templates configured on the node. In a hardened build, `env` in a
 message-supplied template refers to `msg.env` if present. The `hardened` feature
 is opt-in even for `full` builds.
 
+- **MQTT In.** Each subscription node queues up to 16 publishes, each limited to 256 KiB of payload, topic and MQTT properties. If either limit is exceeded, that subscriber drops the publish and reports overload in the log.
+
 **Supported platforms**:
 
 - `x86_64-pc-windows-msvc`

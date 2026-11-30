@@ -176,8 +176,11 @@ struct MqttInNode {
     config: MqttInNodeConfig,
     connection: Mutex<MqttConnection>,
     dynamic_subscriptions: RwLock<HashMap<String, DynamicSubscription>>,
-    publish_tx: mpsc::UnboundedSender<InboundPublish>,
+    publish_tx: MqttPublishSender,
+    #[cfg(not(feature = "hardened"))]
     publish_rx: Mutex<mpsc::UnboundedReceiver<InboundPublish>>,
+    #[cfg(feature = "hardened")]
+    publish_rx: Mutex<mpsc::Receiver<InboundPublish>>,
     /// Whether this node supports dynamic subscriptions
     is_dynamic: bool,
 }
@@ -191,7 +194,10 @@ impl MqttInNode {
     ) -> crate::Result<Box<dyn FlowNodeBehavior>> {
         let mqtt_config = MqttInNodeConfig::deserialize(&config.rest)?;
         let is_dynamic = mqtt_config.inputs == 1;
+        #[cfg(not(feature = "hardened"))]
         let (publish_tx, publish_rx) = mpsc::unbounded_channel();
+        #[cfg(feature = "hardened")]
+        let (publish_tx, publish_rx) = MqttPublishSender::channel();
 
         let node = MqttInNode {
             base: base_node,
@@ -787,5 +793,35 @@ mod tests {
             Variant::Bytes(b"binary".to_vec())
         );
         assert!(MqttInNode::convert_payload(b"{bad json", &MqttDataType::Auto, Some("application/json")).is_err());
+    }
+}
+
+#[cfg(all(test, feature = "hardened"))]
+mod queue_tests {
+    use super::*;
+
+    #[test]
+    fn bounded_subscriber_recovers_after_full_and_oversized_messages() {
+        let (sender, mut receiver) = MqttPublishSender::channel();
+        let mut message = MqttBrokerMessage {
+            topic: "sensor".into(),
+            payload: vec![0; 256 * 1024],
+            qos: 1,
+            retain: false,
+            v5_properties: None,
+        };
+        sender.deliver(&message);
+        assert!(receiver.try_recv().is_err());
+        message.payload.clear();
+        for byte in 0..17 {
+            message.payload = vec![byte];
+            sender.deliver(&message);
+        }
+        for byte in 0..16 {
+            assert_eq!(receiver.try_recv().unwrap().payload, [byte]);
+        }
+        assert!(receiver.try_recv().is_err());
+        sender.deliver(&message);
+        assert_eq!(receiver.try_recv().unwrap().payload, [16]);
     }
 }

@@ -237,7 +237,7 @@ pub struct MqttBrokerNode {
     connected: Arc<Mutex<bool>>,
     connecting: Arc<Mutex<bool>>,
     reconnect_enabled: Arc<Mutex<bool>>,
-    users: Arc<Mutex<HashMap<ElementId, tokio::sync::mpsc::UnboundedSender<MqttBrokerMessage>>>>,
+    users: Arc<Mutex<HashMap<ElementId, MqttPublishSender>>>,
     user_subscriptions: MqttSubscriptions,
 }
 
@@ -417,7 +417,10 @@ impl MqttBrokerNode {
                             if topics.iter().any(|(filter, _, _)| mqtt_topic_matches(filter, &topic))
                                 && let Some(sender) = users_guard.get(user_id)
                             {
+                                #[cfg(not(feature = "hardened"))]
                                 let _ = sender.send(message.clone());
+                                #[cfg(feature = "hardened")]
+                                sender.deliver(&message);
                             }
                         }
                     }
@@ -577,7 +580,10 @@ impl MqttBrokerNode {
                             if topics.iter().any(|(filter, _, _)| mqtt_topic_matches(filter, &message.topic))
                                 && let Some(sender) = users_guard.get(user_id)
                             {
+                                #[cfg(not(feature = "hardened"))]
                                 let _ = sender.send(message.clone());
+                                #[cfg(feature = "hardened")]
+                                sender.deliver(&message);
                             }
                         }
                     }
@@ -607,11 +613,7 @@ impl MqttBrokerNode {
         Ok(())
     }
 
-    async fn register_user(
-        &self,
-        user_id: ElementId,
-        sender: tokio::sync::mpsc::UnboundedSender<MqttBrokerMessage>,
-    ) -> crate::Result<()> {
+    async fn register_user(&self, user_id: ElementId, sender: MqttPublishSender) -> crate::Result<()> {
         self.users.lock().await.insert(user_id, sender);
         self.user_subscriptions.lock().await.entry(user_id).or_default();
         if self.config.auto_connect && !self.is_connected().await {
@@ -807,11 +809,7 @@ impl GlobalNodeBehavior for MqttBrokerNode {
         })
     }
 
-    async fn mqtt_register_user(
-        &self,
-        user_id: ElementId,
-        sender: tokio::sync::mpsc::UnboundedSender<MqttBrokerMessage>,
-    ) -> crate::Result<()> {
+    async fn mqtt_register_user(&self, user_id: ElementId, sender: MqttPublishSender) -> crate::Result<()> {
         self.register_user(user_id, sender).await
     }
 
