@@ -17,6 +17,7 @@ use tokio::sync::broadcast;
 use tokio::time::{Duration, interval};
 
 use crate::handlers::WebState;
+use edgelink_core::runtime::debug_channel::DebugMessage;
 
 /// Bridge a Node-RED websocket configuration endpoint into the core endpoint registry.
 pub async fn websocket_node_handler(
@@ -95,9 +96,38 @@ pub struct ConnectionInfo {
     /// Connection-specific sender
     pub tx: broadcast::Sender<String>,
     /// List of subscribed topics
-    pub subscriptions: Arc<RwLock<HashSet<String>>>,
+    pub subscriptions: HashSet<String>,
+    paused_debug: Option<DebugDrops>,
     /// Last activity time
     pub last_activity: Arc<RwLock<std::time::Instant>>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct DebugDrops {
+    total: u64,
+    reported: u64,
+}
+
+impl ConnectionInfo {
+    fn streams_debug(&self) -> bool {
+        self.subscriptions.contains("debug") || self.subscriptions.contains("debug/#")
+    }
+
+    fn update_debug_subscription(&mut self) {
+        if !self.subscriptions.contains("debug/count") {
+            self.paused_debug = None;
+        } else if !self.streams_debug() {
+            self.paused_debug.get_or_insert_with(DebugDrops::default);
+        } else if let Some(drops) = self.paused_debug.take() {
+            self.send_debug_count(drops.total, true);
+        }
+    }
+
+    fn send_debug_count(&self, dropped: u64, finished: bool) {
+        let data = serde_json::json!({ "dropped": dropped, "final": finished });
+        let frame = CommsManager::create_message("debug/count", &data);
+        let _ = self.tx.send(CommsManager::serialize_batch(&[frame]));
+    }
 }
 
 impl Default for CommsManager {
@@ -180,7 +210,7 @@ impl CommsManager {
     }
 
     /// Serialize message batch to string
-    pub fn serialize_batch(batch: &NodeRedMessageBatch) -> String {
+    pub fn serialize_batch(batch: &[NodeRedMessage]) -> String {
         serde_json::to_string(batch).unwrap_or_else(|e| {
             log::error!("Failed to serialize message batch: {e}");
             "[]".to_string()
@@ -191,7 +221,8 @@ impl CommsManager {
     pub async fn add_connection(&self, id: String, tx: broadcast::Sender<String>) {
         let connection_info = ConnectionInfo {
             tx,
-            subscriptions: Arc::new(RwLock::new(HashSet::new())),
+            subscriptions: HashSet::new(),
+            paused_debug: None,
             last_activity: Arc::new(RwLock::new(std::time::Instant::now())),
         };
 
@@ -216,19 +247,27 @@ impl CommsManager {
 
     /// Subscribe to topic
     pub async fn subscribe(&self, connection_id: &str, topic: &str) {
-        let connections = self.connections.read().await;
-        if let Some(connection) = connections.get(connection_id) {
-            let mut subscriptions = connection.subscriptions.write().await;
-            subscriptions.insert(topic.to_string());
+        let mut connections = self.connections.write().await;
+        if let Some(connection) = connections.get_mut(connection_id) {
+            if !connection.subscriptions.insert(topic.to_string()) {
+                return;
+            }
+            if matches!(topic, "debug" | "debug/#" | "debug/count") {
+                connection.update_debug_subscription();
+            }
         }
     }
 
     /// Unsubscribe from topic
     pub async fn unsubscribe(&self, connection_id: &str, topic: &str) {
-        let connections = self.connections.read().await;
-        if let Some(connection) = connections.get(connection_id) {
-            let mut subscriptions = connection.subscriptions.write().await;
-            subscriptions.remove(topic);
+        let mut connections = self.connections.write().await;
+        if let Some(connection) = connections.get_mut(connection_id) {
+            if !connection.subscriptions.remove(topic) {
+                return;
+            }
+            if matches!(topic, "debug" | "debug/#" | "debug/count") {
+                connection.update_debug_subscription();
+            }
         }
     }
 
@@ -247,7 +286,7 @@ impl CommsManager {
 
         let connections = self.connections.read().await;
         for connection in connections.values() {
-            let subscriptions = connection.subscriptions.read().await;
+            let subscriptions = &connection.subscriptions;
             if subscriptions.contains(topic)
                 || subscriptions.contains(&format!("{}/#", topic.split('/').next().unwrap_or("")))
             {
@@ -263,7 +302,7 @@ impl CommsManager {
         log::debug!("Sending raw JSON message to topic '{rep_topic}': {message_str}");
         let connections = self.connections.read().await;
         for connection in connections.values() {
-            let subscriptions = connection.subscriptions.read().await;
+            let subscriptions = &connection.subscriptions;
             if subscriptions.contains(sub_topic) {
                 let _ = connection.tx.send(message_str.clone());
             }
@@ -290,7 +329,7 @@ impl CommsManager {
 
         let connections = self.connections.read().await;
         for connection in connections.values() {
-            let subscriptions = connection.subscriptions.read().await;
+            let subscriptions = &connection.subscriptions;
             if subscriptions.contains(topic)
                 || subscriptions.contains(&format!("{}/#", topic.split('/').next().unwrap_or("")))
             {
@@ -326,12 +365,16 @@ impl CommsManager {
         let comms_manager = self.clone();
         tokio::spawn(async move {
             let mut interval = interval(Duration::from_secs(15)); // Send heartbeat every 15 seconds
+            let period = Duration::from_secs(30);
+            let mut counts = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+            counts.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
             loop {
                 tokio::select! {
                     _ = interval.tick() => {
                         comms_manager.send_heartbeat().await;
                     }
+                    _ = counts.tick() => comms_manager.report_debug_counts().await,
                     _ = cancel_token.cancelled() => {
                         log::debug!("UI Heartbeat task shutting down...");
                         break;
@@ -357,24 +400,11 @@ impl CommsManager {
                     result = debug_rx.recv() => {
                         match result {
                             Ok(debug_msg) => {
-                                log::debug!("Received debug message from channel: {debug_msg:?}");
-
-                                // Construct Node-RED compatible message format
-                                let node_red_data = serde_json::json!({
-                                    "id": debug_msg.id,
-                                    "z": debug_msg.path,
-                                    "path": debug_msg.path,
-                                    "name": debug_msg.name.unwrap_or_default(),
-                                    "topic": debug_msg.topic.unwrap_or_default(),
-                                    "property": debug_msg.property.unwrap_or_default(),
-                                    "msg": debug_msg.msg,
-                                    "format": debug_msg.format.unwrap_or_default()
-                                });
-
-                                comms_manager.send_to_topic("debug", &node_red_data).await;
+                                comms_manager.publish_debug_message(&debug_msg).await;
                             }
                             Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
                                 log::warn!("Debug message receiver lagged, skipped {skipped} messages");
+                                comms_manager.count_skipped_debug(skipped).await;
                             }
                             Err(tokio::sync::broadcast::error::RecvError::Closed) => {
                                 log::info!("Debug message channel closed");
@@ -394,18 +424,7 @@ impl CommsManager {
                             result = debug_rx.recv() => {
                                 match result {
                                     Ok(debug_msg) => {
-                                        log::debug!("Received final debug message: {debug_msg:?}");
-                                        let node_red_data = serde_json::json!({
-                                            "id": debug_msg.id,
-                                            "z": debug_msg.path,
-                                            "path": debug_msg.path,
-                                            "name": debug_msg.name.unwrap_or_default(),
-                                            "topic": debug_msg.topic.unwrap_or_default(),
-                                            "property": debug_msg.property.unwrap_or_default(),
-                                            "msg": debug_msg.msg,
-                                            "format": debug_msg.format.unwrap_or_default()
-                                        });
-                                        comms_manager.send_to_topic("debug", &node_red_data).await;
+                                        comms_manager.publish_debug_message(&debug_msg).await;
                                     }
                                     Err(_) => {
                                         log::debug!("Debug channel closed during shutdown");
@@ -423,6 +442,48 @@ impl CommsManager {
         });
     }
 
+    async fn report_debug_counts(&self) {
+        for connection in self.connections.write().await.values_mut() {
+            if let Some(drops) = &mut connection.paused_debug
+                && drops.reported != drops.total
+            {
+                let total = drops.total;
+                drops.reported = total;
+                connection.send_debug_count(total, false);
+            }
+        }
+    }
+
+    async fn count_skipped_debug(&self, skipped: u64) {
+        for connection in self.connections.write().await.values_mut() {
+            if let Some(drops) = &mut connection.paused_debug {
+                drops.total = drops.total.saturating_add(skipped);
+            }
+        }
+    }
+
+    async fn publish_debug(&self, data: impl Fn() -> Value) {
+        let mut frame = None;
+        for connection in self.connections.write().await.values_mut() {
+            if let Some(drops) = &mut connection.paused_debug {
+                drops.total = drops.total.saturating_add(1);
+            } else if connection.streams_debug() {
+                let text = frame.get_or_insert_with(|| {
+                    Self::serialize_batch(&[NodeRedMessage { topic: "debug".into(), data: data() }])
+                });
+                let _ = connection.tx.send(text.clone());
+            }
+        }
+    }
+
+    async fn publish_debug_message(&self, msg: &DebugMessage) {
+        self.publish_debug(|| serde_json::json!({
+            "id": msg.id, "z": msg.path, "path": msg.path, "msg": msg.msg,
+            "name": msg.name.as_deref().unwrap_or_default(), "topic": msg.topic.as_deref().unwrap_or_default(),
+            "property": msg.property.as_deref().unwrap_or_default(), "format": msg.format.as_deref().unwrap_or_default()
+        })).await;
+    }
+
     /// Send debug message
     pub async fn send_debug_message(&self, node_id: &str, node_name: &str, msg_data: serde_json::Value) {
         let debug_data = serde_json::json!({
@@ -433,7 +494,7 @@ impl CommsManager {
             "_msgid": uuid::Uuid::new_v4().to_string()
         });
 
-        self.send_to_topic("debug", &debug_data).await;
+        self.publish_debug(|| debug_data.clone()).await;
     }
 
     /// Send node status update
@@ -725,5 +786,46 @@ mod auth_tests {
         handle_websocket_message(serde_json::json!({"auth": "stale-token"}), &tx, "test", &comms, None).await;
         let response: Value = serde_json::from_str(&rx.try_recv().expect("authentication acknowledgement")).unwrap();
         assert_eq!(response, serde_json::json!({"auth": "ok"}));
+    }
+}
+
+#[cfg(test)]
+mod debug_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn paused_viewer_counts_without_payloads_and_resumes_at_the_next_message() {
+        let comms = CommsManager::new();
+        let (a, mut paused) = broadcast::channel(16);
+        let (b, mut live) = broadcast::channel(16);
+        comms.add_connection("a".into(), a).await;
+        comms.add_connection("b".into(), b).await;
+        comms.subscribe("a", "debug/count").await;
+        comms.publish_debug(|| panic!("No live viewer needs a payload")).await;
+        comms.subscribe("b", "debug/#").await;
+        comms.publish_debug(|| json!("before resume")).await;
+        assert!(paused.try_recv().is_err());
+        assert!(live.try_recv().unwrap().contains("before resume"));
+        comms.report_debug_counts().await;
+        let frame = |s: String| serde_json::from_str::<Value>(&s).unwrap()[0].clone();
+        assert_eq!(
+            frame(paused.try_recv().unwrap()),
+            json!({"topic":"debug/count","data":{"dropped":2,"final":false}})
+        );
+        comms.report_debug_counts().await;
+        assert!(paused.try_recv().is_err());
+        comms.count_skipped_debug(3).await;
+        comms.subscribe("a", "debug").await;
+        comms.subscribe("a", "debug").await;
+        comms.publish_debug(|| json!("live")).await;
+        assert_eq!(frame(paused.try_recv().unwrap())["data"], json!({"dropped":5,"final":true}));
+        assert_eq!(frame(paused.try_recv().unwrap()), json!({"topic":"debug","data":"live"}));
+        comms.unsubscribe("a", "debug").await;
+        comms.publish_debug(|| json!("next pause")).await;
+        comms.report_debug_counts().await;
+        assert_eq!(frame(paused.try_recv().unwrap())["data"], json!({"dropped":1,"final":false}));
+        comms.remove_connection("a").await;
+        assert!(paused.try_recv().is_err());
     }
 }

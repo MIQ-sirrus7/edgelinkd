@@ -1,5 +1,5 @@
 use crate::handlers::WebState;
-use crate::models::{CodeEditorLibrary, RedSystemSettings};
+use crate::models::CodeEditorLibrary;
 use axum::extract::{Path, Query};
 use axum::{
     Extension,
@@ -36,9 +36,11 @@ pub async fn update_user_settings(
     Ok(Json(payload))
 }
 /// Get system settings
-pub async fn get_settings(Extension(state): Extension<Arc<WebState>>) -> Result<Json<RedSystemSettings>, StatusCode> {
-    let settings = state.red_settings.as_ref();
-    Ok(Json(settings.clone()))
+pub async fn get_settings(Extension(state): Extension<Arc<WebState>>) -> Result<Json<Value>, StatusCode> {
+    let mut settings =
+        serde_json::to_value(state.red_settings.as_ref()).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    settings["debugPauseCounts"] = true.into();
+    Ok(Json(settings))
 }
 
 /// Get icon list

@@ -204,6 +204,12 @@ environment variable when generating the spec report for a build with this featu
 - ✅ Settings and configuration management
 - ✅ Import/Export flows functionality
 
+An editor can pause Debug traffic for its own `/comms` connection when `GET /settings` advertises `debugPauseCounts`.
+Subscribe to `debug/count` and unsubscribe from the live `debug` or `debug/#` topic. Every 30 seconds the server sends
+the cumulative number of messages skipped during that pause if the count changed. To resume, subscribe to the live
+topic while still subscribed to `debug/count`. The server sends a final count before the next live message.
+Count frames use the form `[{"topic":"debug/count","data":{"dropped":42,"final":false}}]`. Each new pause starts at zero.
+
 The heavy check mark ( :heavy_check_mark: ) below indicates that the supported behavior has passed the ported Node-RED integration tests. A checked node can still have deliberately scoped gaps; use the [live Node-RED spec coverage page](https://oldrev.github.io/edgelinkd/en/specs/) for detailed results.
 
 The [live Node-RED spec coverage page](https://oldrev.github.io/edgelinkd/en/specs/) lets you compare the latest `master` report with published releases and search individual tests.
