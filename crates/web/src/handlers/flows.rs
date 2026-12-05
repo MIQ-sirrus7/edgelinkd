@@ -23,6 +23,39 @@ async fn load_flows_from_file(
     Ok(flows)
 }
 
+/// The editor requests credential metadata even for nodes with authentication disabled.
+pub async fn get_node_credentials(
+    Extension(state): Extension<Arc<WebState>>,
+    Path((node_type, id)): Path<(String, String)>,
+) -> Result<Json<Value>, StatusCode> {
+    let path = state.flows_file_path.read().await.clone();
+    let mut metadata = serde_json::Map::new();
+    if let Some(path) = path {
+        let flows = load_flows_from_file(&path).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        if let Some(node) = flows.iter().find(|n| n["id"].as_str() == Some(id.as_str())) {
+            let kind = node["type"].as_str().unwrap_or_default();
+            let matches = kind.split_whitespace().collect::<Vec<_>>().join("-") == node_type
+                || (node_type == "subflow" && kind.starts_with("subflow:"));
+            if matches && let Some(fields) = node["credentials"].as_object() {
+                for (key, value) in fields {
+                    match (kind, key.as_str()) {
+                        ("http request" | "mqtt-broker", "user") | ("http proxy", "username") => {
+                            metadata.insert(key.clone(), Value::from(value.as_str().unwrap_or_default()));
+                        }
+                        _ => {
+                            metadata.insert(
+                                format!("has_{key}"),
+                                Value::Bool(!value.is_null() && value.as_str() != Some("")),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(Json(Value::Object(metadata)))
+}
+
 /// Save flows to a JSON file
 async fn save_flows_to_file(
     flows: &[serde_json::Value],

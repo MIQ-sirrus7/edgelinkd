@@ -16,6 +16,32 @@ fn server(editor: &str) -> WebServer {
 }
 
 #[tokio::test]
+async fn editor_credentials_report_only_metadata_for_the_requested_node() {
+    let path = std::env::temp_dir().join(format!("edgelink-credentials-{}.json", uuid::Uuid::new_v4()));
+    let flows = json!([
+        {"id":"a", "type":"http request"},
+        {"id":"b", "type":"http request", "credentials":{"user":"bench", "password":"fixture"}},
+        {"id":"c", "type":"subflow:abc", "credentials":{"label":"fixture", "unused":""}}
+    ]);
+    std::fs::write(&path, flows.to_string()).unwrap();
+    let router = server("basic").with_flows_file_path(path.clone()).await.router();
+    for (route, expected) in [
+        ("http-request/a", json!({})),
+        ("http-request/b", json!({"user":"bench","has_password":true})),
+        ("subflow/c", json!({"has_label":true,"has_unused":false})),
+        ("mqtt-broker/b", json!({})),
+        ("http-request/new-node", json!({})),
+    ] {
+        let request = Request::get(format!("/credentials/{route}")).body(Body::empty()).unwrap();
+        let response = router.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let data: Value = serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
+        assert_eq!(data, expected);
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
+#[tokio::test]
 async fn code_exchange_explicitly_rejects_unsupported_login() {
     let response = server("monaco")
         .router()

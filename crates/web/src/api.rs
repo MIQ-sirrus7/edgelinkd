@@ -32,6 +32,7 @@ fn create_node_red_api_routes() -> Router {
         .route("/plugins/messages", get(get_plugin_messages))
         // System settings (Node-RED compatible)
         .route("/settings", get(get_settings))
+        .route("/credentials/{node_type}/{id}", get(get_node_credentials))
         // Icons
         .route("/icons", get(get_icons))
         // Theme
